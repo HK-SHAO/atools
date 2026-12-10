@@ -6,9 +6,10 @@ out
 dist
 *.tgz
 *.zip
-bench/bundle*.js
+/playwright-report/
+/test-results/
 
-# MoonBit kernel artifacts and dependency cache (built by scripts/moon.ts, sources in moon/)
+# MoonBit artifacts
 moon/_build/
 moon/.mooncakes/
 

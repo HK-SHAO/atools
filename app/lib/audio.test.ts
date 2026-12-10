@@ -1,9 +1,14 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test, vi } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { containerRate, decodeAudioFile, sniffAudio } from "./audio";
+import { containerRate, decodeAudioFile as decodeAudio, mixdown, sniffAudio } from "./audio";
+import { decodeAudioFallback } from "./audio-codecs";
 import type { Samples } from "./arrays";
+import { t } from "./i18n";
+import { wavFile } from "./wav";
+
+const decodeAudioFile = (data: ArrayBuffer) => decodeAudio(data, decodeAudioFallback);
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "../..", "fixtures");
 
@@ -18,6 +23,22 @@ const ascii = (s: string): Uint8Array => {
   for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i);
   return b;
 };
+
+test("24-bit WAV retains quiet signed samples and pads odd data lengths", async () => {
+  const source = Float32Array.of(-1, -0.000001, 0.125, 0.000002, 0.875);
+  const bytes = wavFile(source, 48_000);
+  const header = new DataView(bytes.buffer);
+  expect(header.getUint32(4, true)).toBe(bytes.length - 8);
+  expect(header.getUint16(32, true)).toBe(3);
+  expect(header.getUint16(34, true)).toBe(24);
+  expect(header.getUint32(40, true)).toBe(source.length * 3);
+  expect(bytes.length).toBe(60);
+  const decoded = await decodeAudioFile(bytes.buffer);
+  expect(decoded.sr).toBe(48_000);
+  expect(decoded.pcm.length).toBe(source.length);
+  for (let i = 0; i < source.length; i++)
+    expect(Math.abs(decoded.pcm[i]! - source[i]!)).toBeLessThan(1 / 0x800000);
+});
 
 describe("sniffAudio (audio container detection)", () => {
   test("both AMR-NB and AMR-WB headers", () => {
@@ -114,36 +135,6 @@ describe("decodeAudioFile (AMR-only decoding)", () => {
   });
 });
 
-describe("decodeAudioFile (M4A fallback decoding)", () => {
-  const load = fixtureBytes;
-
-  const peakOf = (pcm: Samples): number => {
-    let peak = 0;
-    for (let i = 0; i < pcm.length; i++) peak = Math.max(peak, Math.abs(pcm[i]!));
-    return peak;
-  };
-
-  test("AAC-LC m4a", async () => {
-    const { pcm, sr } = await decodeAudioFile(await load("aac-lc.m4a"));
-    expect(sr).toBe(44100);
-    expect(pcm.length / sr).toBeGreaterThan(1.4);
-    expect(peakOf(pcm)).toBeGreaterThan(0.5);
-  });
-
-  test("HE-AAC (v1) m4a", async () => {
-    const { pcm, sr } = await decodeAudioFile(await load("he-aac.m4a"));
-    expect(sr).toBe(44100);
-    expect(peakOf(pcm)).toBeGreaterThan(0.5);
-  });
-
-  test("ALAC m4a (Android Chrome cannot decode it natively, so the fallback has to take over)", async () => {
-    const { pcm, sr } = await decodeAudioFile(await load("alac.m4a"));
-    expect(sr).toBe(44100);
-    expect(pcm.length).toBe(66150);
-    expect(peakOf(pcm)).toBeGreaterThan(0.5);
-  });
-});
-
 describe("decodeAudioFile (fallback matrix across formats)", () => {
   const load = fixtureBytes;
 
@@ -162,10 +153,16 @@ describe("decodeAudioFile (fallback matrix across formats)", () => {
   test("mp3 (mpg123 WASM)", async () => ok(await decodeAudioFile(await load("tone.mp3")), 44100));
   test("wav (full PCM fallback)", async () => ok(await decodeAudioFile(await load("tone.wav")), 44100));
   test("flac (libFLAC WASM)", async () => ok(await decodeAudioFile(await load("tone.flac")), 44100));
+  test("a FLAC over the sample budget is rejected from STREAMINFO before decoding", async () => {
+    const data = await load("tone.flac");
+    new DataView(data).setUint32(22, 33_000_000);
+    const fallback = vi.fn(decodeAudioFallback);
+    await expect(decodeAudio(data, fallback)).rejects.toThrow(t("errAudioDuration"));
+    expect(fallback).not.toHaveBeenCalled();
+  });
   test("ogg vorbis", async () =>
     ok(await decodeAudioFile(await load("tone-vorbis.ogg")), 44100));
   test("ogg opus", async () => ok(await decodeAudioFile(await load("tone-opus.ogg")), 48000));
-  test("bare ADTS stream (.aac)", async () => ok(await decodeAudioFile(await load("tone.aac")), 44100));
 
   test("a truncated mp3 decodes on a best-effort basis without throwing", async () => {
     const { pcm, sr } = await decodeAudioFile((await load("tone.mp3")).slice(0, 3000));
@@ -176,7 +173,20 @@ describe("decodeAudioFile (fallback matrix across formats)", () => {
   test("utterly unrecognised data throws with help text", async () => {
     const junk = new Uint8Array(1024);
     for (let i = 0; i < junk.length; i++) junk[i] = (i * 37 + 11) & 0xff;
-    await expect(decodeAudioFile(junk.buffer)).rejects.toThrow("SILK");
+    await expect(decodeAudioFile(junk.buffer)).rejects.toThrow("MP3");
+  });
+
+  test("abort prevents opening a fallback decoder", async () => {
+    const fallback = vi.fn(decodeAudioFallback);
+    const controller = new AbortController();
+    controller.abort();
+    await expect(decodeAudio(await load("tone.mp3"), fallback, controller.signal)).rejects.toThrow();
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
+  test("mixdown replaces non-finite samples without losing other channels", () => {
+    const mono = mixdown([Float32Array.of(NaN, Infinity, -0.5), Float32Array.of(0.5, -0.5, 0.5)], 8000);
+    expect([...mono.pcm]).toEqual([0.25, -0.25, 0]);
   });
 });
 

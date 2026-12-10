@@ -1,10 +1,5 @@
 ///|
-fn pair_size(s : Int) -> Int {
-  plan_rev_of(slot_plan.unsafe_get(s)).length()
-}
-
-///|
-fn pair_off(which : Int, size : Int) -> Int {
+fn pair_off(which : Int32, size : Int32) -> Int32 {
   let half = size / 2 + 1
   if which < 4 {
     2 * size + which * half
@@ -16,64 +11,41 @@ fn pair_off(which : Int, size : Int) -> Int {
 }
 
 ///|
-/// Returns a paired-transform buffer offset, or `-1`.
-#export_name("dsp_pair_off")
-pub fn pair_off_of(s : Int, which : Int) -> Int {
-  if !slot_live(s) || which < 0 || which > 5 {
-    return -1
-  }
-  pair_off(which, pair_size(s))
-}
-
-///|
-/// Returns the one-sided spectrum length of an open slot.
-#export_name("dsp_pair_half")
-pub fn pair_half_of(s : Int) -> Int {
-  if !slot_live(s) {
-    0
-  } else {
-    pair_size(s) / 2 + 1
-  }
-}
-
-///|
-/// Returns the transform size of an open slot.
-#export_name("dsp_pair_size")
-pub fn pair_size_of(s : Int) -> Int {
-  if !slot_live(s) {
-    0
-  } else {
-    pair_size(s)
-  }
-}
-
-///|
-/// Computes two real spectra with one complex transform.
-pub fn pair_forward(s : Int) -> Unit {
+/// Computes one or two real spectra with one complex transform.
+pub fn pair_forward(
+  s : Int32,
+  single~ : Bool = false,
+  bins~ : Int32 = 0,
+) -> Unit {
   if !slot_live(s) {
     return
   }
-  let size = pair_size(s)
-  let half = size / 2 + 1
+  let size = slot_win(s)
+  let full = size / 2 + 1
+  let count = if bins > 0 { bins.min(full) } else { full }
   let arena = slot_mem.unsafe_get(s)
-  let zi_off = size
-  arena.blit_to(arena, len=size, src_offset=pair_off(4, size), dst_offset=0)
-  arena.blit_to(
-    arena,
-    len=size,
-    src_offset=pair_off(5, size),
-    dst_offset=zi_off,
-  )
-  fft_at(slot_plan.unsafe_get(s), arena, 0, zi_off, false)
+  let zr_off = pair_off(4, size)
+  let zi_off = pair_off(5, size)
+  fft_at(slot_plan.unsafe_get(s), arena, zr_off, zi_off, false)
   let r1 = pair_off(0, size)
   let i1 = pair_off(1, size)
+  if single {
+    for k = 0; k < count; k = k + 1 {
+      let m = (0 - k) & (size - 1)
+      let r = arena.unsafe_get(zr_off + k) + arena.unsafe_get(zr_off + m)
+      let i = arena.unsafe_get(zi_off + k) - arena.unsafe_get(zi_off + m)
+      arena.unsafe_set(r1 + k, 0.5 * r)
+      arena.unsafe_set(i1 + k, 0.5 * i)
+    }
+    return
+  }
   let r2 = pair_off(2, size)
   let i2 = pair_off(3, size)
-  for k = 0; k < half; k = k + 1 {
-    let m = if k == 0 { 0 } else { size - k }
-    let a = arena.unsafe_get(k)
+  for k = 0; k < count; k = k + 1 {
+    let m = (0 - k) & (size - 1)
+    let a = arena.unsafe_get(zr_off + k)
     let b = arena.unsafe_get(zi_off + k)
-    let c = arena.unsafe_get(m)
+    let c = arena.unsafe_get(zr_off + m)
     let d = arena.unsafe_get(zi_off + m)
     arena.unsafe_set(r1 + k, 0.5 * (a + c))
     arena.unsafe_set(i1 + k, 0.5 * (b - d))
@@ -83,45 +55,66 @@ pub fn pair_forward(s : Int) -> Unit {
 }
 
 ///|
-/// Inverts two real spectra with one complex transform.
-pub fn pair_inverse(s : Int) -> Unit {
+/// Inverts one or two real spectra with one complex transform.
+pub fn pair_inverse(
+  s : Int32,
+  single~ : Bool = false,
+  bins~ : Int32 = 0,
+) -> Unit {
   if !slot_live(s) {
     return
   }
-  let size = pair_size(s)
-  let half = size / 2 + 1
-  let last = half - 1
+  let size = slot_win(s)
+  let last = size / 2
+  let count = if bins > 0 { bins.min(last + 1) } else { last + 1 }
+  let upper = last.min(count)
   let arena = slot_mem.unsafe_get(s)
-  let zi_off = size
+  let zr_off = pair_off(4, size)
+  let zi_off = pair_off(5, size)
   let r1 = pair_off(0, size)
   let i1 = pair_off(1, size)
   let r2 = pair_off(2, size)
   let i2 = pair_off(3, size)
-  arena.unsafe_set(i1, 0.0)
-  arena.unsafe_set(i2, 0.0)
-  arena.unsafe_set(i1 + last, 0.0)
-  arena.unsafe_set(i2 + last, 0.0)
-  arena.unsafe_set(0, arena.unsafe_get(r1))
-  arena.unsafe_set(zi_off, arena.unsafe_get(r2))
-  arena.unsafe_set(last, arena.unsafe_get(r1 + last))
-  arena.unsafe_set(zi_off + last, arena.unsafe_get(r2 + last))
-  for k = 1; k < last; k = k + 1 {
-    let m = size - k
-    let a = arena.unsafe_get(r1 + k)
-    let b = arena.unsafe_get(i1 + k)
-    let c = arena.unsafe_get(r2 + k)
-    let d = arena.unsafe_get(i2 + k)
-    arena.unsafe_set(k, a - d)
-    arena.unsafe_set(zi_off + k, b + c)
-    arena.unsafe_set(m, a + d)
-    arena.unsafe_set(zi_off + m, c - b)
+  arena.unsafe_set(zr_off, arena.unsafe_get(r1))
+  arena.unsafe_set(zi_off, if single { 0.0 } else { arena.unsafe_get(r2) })
+  if count > last {
+    arena.unsafe_set(zr_off + last, arena.unsafe_get(r1 + last))
+    arena.unsafe_set(
+      zi_off + last,
+      if single {
+        0.0
+      } else {
+        arena.unsafe_get(r2 + last)
+      },
+    )
+  } else {
+    for k = count; k <= size - count; k = k + 1 {
+      arena.unsafe_set(zr_off + k, 0.0)
+      arena.unsafe_set(zi_off + k, 0.0)
+    }
   }
-  fft_at(slot_plan.unsafe_get(s), arena, 0, zi_off, true)
-  arena.blit_to(arena, len=size, src_offset=0, dst_offset=pair_off(4, size))
-  arena.blit_to(
-    arena,
-    len=size,
-    src_offset=zi_off,
-    dst_offset=pair_off(5, size),
-  )
+  if single {
+    for k = 1; k < upper; k = k + 1 {
+      let m = size - k
+      let a = arena.unsafe_get(r1 + k)
+      let b = arena.unsafe_get(i1 + k)
+      arena.unsafe_set(zr_off + k, a)
+      arena.unsafe_set(zi_off + k, b + 0.0)
+      arena.unsafe_set(zr_off + m, a + 0.0)
+      arena.unsafe_set(zi_off + m, 0.0 - b)
+    }
+  } else {
+    for k = 1; k < upper; k = k + 1 {
+      let m = size - k
+      let a = arena.unsafe_get(r1 + k)
+      let b = arena.unsafe_get(i1 + k)
+      let c = arena.unsafe_get(r2 + k)
+      let d = arena.unsafe_get(i2 + k)
+      arena.unsafe_set(zr_off + k, a - d)
+      arena.unsafe_set(zi_off + k, b + c)
+      arena.unsafe_set(zr_off + m, a + d)
+      arena.unsafe_set(zi_off + m, c - b)
+    }
+  }
+  fft_at(slot_plan.unsafe_get(s), arena, zr_off, zi_off, true)
 }

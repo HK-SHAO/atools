@@ -1,11 +1,12 @@
-import { beforeAll, describe, expect, test } from "bun:test";
-import { compileWasm } from "../../scripts/moon";
+import { beforeAll, describe, expect, test, vi } from "vite-plus/test";
+import { readWasm } from "../../scripts/moon";
 import { sniff } from "./container";
-import { recognizeExact, metaToText, spectrumToPng } from "./image";
+import { imageToSpectrum, recognizeExact, metaToText, spectrumToPng } from "./image";
 import type { Pixels } from "./arrays";
 import { startKernel } from "./dsp";
+import { t } from "./i18n";
 import { RAMP } from "./palette";
-import { readMeta } from "./png";
+import { indexedPng, readMeta } from "./png";
 import type { Meta, Spectrum } from "./spectrum";
 
 const ftyp = (major: string) => {
@@ -16,21 +17,13 @@ const ftyp = (major: string) => {
 };
 
 describe("sniff", () => {
-  test("ordinary image formats are recognised as usual", () => {
+  test("recognises the supported image formats from their signatures", () => {
     expect(sniff(new Uint8Array([0x89, 0x50, 0x4e, 0x47]))).toBe("png");
     expect(sniff(new Uint8Array([0xff, 0xd8, 0xff, 0x00]))).toBe("jpeg");
-    expect(sniff(new Uint8Array([0x42, 0x4d, 0x00]))).toBe("bmp");
-    expect(sniff(new Uint8Array([0x47, 0x49, 0x46, 0x38])).startsWith("gif")).toBe(true);
     const webp = new Uint8Array(16);
     webp.set([0x52, 0x49, 0x46, 0x46], 0);
     webp.set([0x57, 0x45, 0x42, 0x50], 8);
     expect(sniff(webp)).toBe("webp");
-  });
-
-  test("a real AVIF stays avif", () => {
-    expect(sniff(ftyp("avif"))).toBe("avif");
-    expect(sniff(ftyp("avis"))).toBe("avif");
-    expect(sniff(ftyp("mif1"))).toBe("avif");
   });
 
   test("m4a / mp4 / mov are not mistaken for images", () => {
@@ -42,6 +35,38 @@ describe("sniff", () => {
 
   test("wholly unrecognised bytes come back unknown", () => {
     expect(sniff(new Uint8Array([0, 1, 2, 3, 4, 5]))).toBe("?");
+  });
+});
+
+describe("image import limits", () => {
+  test("rejects an unsupported or incomplete image before calling the native decoder", async () => {
+    const decode = vi.fn();
+    vi.stubGlobal("createImageBitmap", decode);
+    try {
+      await expect(imageToSpectrum(new Blob(["GIF89a"]), "unsupported.gif"))
+        .rejects.toThrow(t("errImageType"));
+      const incomplete = Uint8Array.of(0xff, 0xd8, 0xff, 0xe0);
+      await expect(imageToSpectrum(new Blob([incomplete]), "incomplete.jpg"))
+        .rejects.toThrow(t("errImageDecode"));
+      expect(decode).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test("rejects a JPEG over the pixel budget using only its dimensions", async () => {
+    const decode = vi.fn();
+    vi.stubGlobal("createImageBitmap", decode);
+    try {
+      const jpeg = Uint8Array.of(
+        0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0x13, 0x88, 0x17, 0x70, 1, 1, 0x11, 0,
+      );
+      await expect(imageToSpectrum(new Blob([jpeg]), "large.jpg"))
+        .rejects.toThrow(t("errImageDimensions"));
+      expect(decode).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -124,9 +149,9 @@ describe("recognizeExact (reversible image pixel signature)", () => {
   });
 });
 
-describe("compact image output", () => {
-  beforeAll(() => {
-    void startKernel({ fft: false }, compileWasm());
+describe("PNG round trips", () => {
+  beforeAll(async () => {
+    await startKernel(readWasm());
   });
 
   test("the image comes out and the tEXt meta is not a character off (the stub chain keeps the row count right)", async () => {
@@ -148,8 +173,45 @@ describe("compact image output", () => {
       phaseSin: null,
     };
 
-    const bytes = new Uint8Array(await (await spectrumToPng(spec)).arrayBuffer());
+    const png = await spectrumToPng(spec);
+    const bytes = new Uint8Array(await png.arrayBuffer());
     expect([...bytes.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
     expect(readMeta(bytes)).toBe(metaToText(meta));
+    const read = await imageToSpectrum(png, "compact.png");
+    expect(read.spec.meta).toEqual(meta);
+    expect(read.spec.levels).toEqual(spec.levels);
+  });
+
+  test("palette-only images read high frequencies from the top", async () => {
+    const palette = Uint8Array.from([...RAMP.subarray(0, 3), ...RAMP.subarray(-3)]);
+    const bytes = await indexedPng(Uint8Array.of(1, 1, 0, 0), 2, 2, 1, palette, "");
+    const { spec, guessed } = await imageToSpectrum(new Blob([bytes]), "palette.png");
+    expect(guessed).toBe(true);
+    expect([...spec.levels]).toEqual([0, 255, 0, 255]);
+  });
+
+  test("an exact PNG can exceed the browser canvas width", async () => {
+    const frames = 33_000;
+    const bins = 2;
+    const count = frames * bins;
+    const meta: Meta = {
+      sr: 8000, win: 256, hop: 64, frames, bins,
+      samples: frames * 64, bits: 0, ref: -48.3, exact: true, precision: true,
+    };
+    const spec: Spectrum = {
+      meta,
+      levels: Uint8Array.from({ length: count }, (_, i) => i & 255),
+      phaseCos: null,
+      phaseSin: null,
+      precision: {
+        low: Uint8Array.from({ length: count }, (_, i) => i * 19),
+        angle: Uint16Array.from({ length: count }, (_, i) => i * 661),
+      },
+    };
+    const decoded = await imageToSpectrum(await spectrumToPng(spec), "exact.png");
+    expect(decoded.mode).toBe("exact");
+    expect(decoded.spec.meta).toEqual(meta);
+    expect(decoded.spec.levels).toEqual(spec.levels);
+    expect(decoded.spec.precision).toEqual(spec.precision);
   });
 });

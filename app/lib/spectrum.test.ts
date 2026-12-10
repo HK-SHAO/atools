@@ -1,19 +1,17 @@
-import { beforeAll, describe, expect, test } from "bun:test";
-import { compileWasm } from "../../scripts/moon";
+import { beforeAll, describe, expect, test } from "vite-plus/test";
+import { readWasm } from "../../scripts/moon";
 import type { Samples } from "./arrays";
 import { attachKernel, loadDsp } from "./dsp";
-import { exactPixels, metaFromGeometry, metaFromName, metaToText, recognizeExact, sampleLevels, samplePhase, textToMeta } from "./image";
-import { indexedPng, isPng, readIndexedRamp, readMeta, withMeta } from "./png";
+import { imageToSpectrum, metaFromGeometry, metaFromName, metaToText, recognizeExact, samplePhase, spectrumToPng, textToMeta } from "./image";
+import { downloadName } from "./container";
+import { indexedPng, readIndexedRamp } from "./png";
 import { RAMP } from "./palette";
-import { BANDS, MAX_FRAMES, MAX_PIXELS, MAX_SAMPLES, encode, fitEncode, maxFramesFor, paramsForImage, rowsFor, shapeFor, synthesise, type Spectrum } from "./spectrum";
+import { BANDS, MAX_FRAMES, MAX_PIXELS, MAX_SAMPLES, encode, fitEncode, maxFramesFor, paramsForImage, rowsFor, shapeFor, synthesise } from "./spectrum";
 import { OVERLAP, SR_MIN, VOICE, clampEncode, dbSpanOf, hopOf, hzLabel, sourceSr, stepsOf, winOf, type Encode } from "./params";
-import { stubFits, stubRows } from "./stub";
-import { Frames } from "./stft";
-import { TUNE } from "./phase";
-import { resample, resampledLength, silenceBounds, slice, trimRange } from "./resample";
+import { resample, resampledLength, slice } from "./resample";
 
 beforeAll(async () => {
-  attachKernel(await loadDsp(compileWasm()));
+  attachKernel(await loadDsp(readWasm()));
 });
 
 function signal(samples: number, sr: number): Samples {
@@ -135,6 +133,14 @@ const naiveInline = (x: Samples, from: number, to: number, cutoffHz = 0): Float3
   return out;
 };
 
+function expectInline(x: Samples, from: number, to: number, cutoff = 0) {
+  const got = resample(x, from, to, cutoff);
+  const want = naiveInline(x, from, to, cutoff);
+  expect(got.length).toBe(want.length);
+  const maxError = got.reduce((max, sample, i) => Math.max(max, Math.abs(sample - want[i]!)), 0);
+  expect(maxError, `${from} → ${to} Hz, low-pass ${cutoff} Hz, ${x.length} input samples`).toBeLessThan(1e-8);
+}
+
 describe("resample", () => {
   test("keeps length roughly proportional", () => {
     const x = signal(44100, 44100);
@@ -167,7 +173,7 @@ describe("resample", () => {
     expect(y.length).toBe(sr);
   });
 
-  test("phase table is bit-identical to computing each tap inline", () => {
+  test("repeating rational phases match the direct resampler", () => {
     const src = signal(44100, 44100 * 2);
     for (const [from, to, cutoff] of [
       [44100, 8000, 0],
@@ -176,35 +182,13 @@ describe("resample", () => {
       [44100, 44100, 3000],
       [48000, 44100, 0],
     ] as [number, number, number][]) {
-      const got = resample(src, from, to, cutoff);
-      const want = naiveInline(src, from, to, cutoff);
-      expect(got.length).toBe(want.length);
-      let same = true;
-      for (let i = 0; i < got.length; i++) if (got[i] !== want[i]) same = false;
-      expect([from, to, cutoff, same]).toEqual([from, to, cutoff, true]);
+      expectInline(src, from, to, cutoff);
     }
   });
 
-  test("phase table falling back to inline taps is bit-identical too", () => {
-    const from = 44101;
-    const to = 96000;
-    const n = from * 2;
-    const x = signal(n, from);
-
-    const seen = new Set<number>();
-    const ratio = from / to;
-    for (let j = 0; j < Math.round(n / ratio); j++) {
-      const c = j * ratio;
-      seen.add(c - Math.floor(c));
-    }
-    expect(seen.size).toBeGreaterThan(1 << 14);
-
-    const got = resample(x, from, to);
-    const want = naiveInline(x, from, to);
-    expect(got.length).toBe(want.length);
-    let differ = 0;
-    for (let i = 0; i < got.length; i++) if (got[i] !== want[i]) differ++;
-    expect(differ).toBe(0);
+  test("bounded interpolation matches the direct resampler for coprime rates", () => {
+    expectInline(signal(44101 * 2, 44101), 44101, 96000);
+    expectInline(signal(95999 * 3, 95999), 95999, 8009);
   });
 
   test("edge lengths and degenerate rates agree with inline taps", () => {
@@ -218,13 +202,7 @@ describe("resample", () => {
       [44101, 8000, 0, signal(5000, 44101)],
       [32000, 32000, 500, signal(5000, 32000)],
     ];
-    for (const [from, to, cutoff, x] of cases) {
-      const got = resample(x, from, to, cutoff);
-      const want = naiveInline(x, from, to, cutoff);
-      let differ = got.length === want.length ? 0 : -1;
-      for (let i = 0; i < got.length && differ >= 0; i++) if (got[i] !== want[i]) differ++;
-      expect([from, to, cutoff, x.length, differ]).toEqual([from, to, cutoff, x.length, 0]);
-    }
+    for (const [from, to, cutoff, x] of cases) expectInline(x, from, to, cutoff);
   });
 });
 
@@ -234,46 +212,8 @@ describe("crop", () => {
     const x = Float32Array.from({ length: sr * 10 }, (_, i) => i);
     expect(slice(x as Samples, sr, 0, 0).length).toBe(sr * 10);
     expect(slice(x as Samples, sr, 2, 3).length).toBe(sr);
-  });
-
-  test("silence bounds skip leading and trailing quiet", () => {
-    const sr = 8000;
-    const n = sr * 2;
-    const x = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      const t = i / sr;
-      x[i] = t > 0.5 && t < 1.2 ? 0.6 * Math.sin(2 * Math.PI * 300 * t) : 0;
-    }
-    const b = silenceBounds(x as Samples, sr);
-    expect(b.start).toBeGreaterThan(0.4);
-    expect(b.start).toBeLessThan(0.6);
-    expect(b.end).toBeGreaterThan(1.1);
-    expect(b.end).toBeLessThan(1.35);
-  });
-
-  test("trim range drops the quiet ends of a loaded clip", () => {
-    const sr = 8000;
-    const n = sr * 2;
-    const x = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      const t = i / sr;
-      x[i] = t > 0.5 && t < 1.2 ? 0.6 * Math.sin(2 * Math.PI * 300 * t) : 0;
-    }
-    const r = trimRange(x as Samples, sr);
-    expect(r).not.toBeNull();
-    expect(r!.start).toBeGreaterThan(0.4);
-    expect(r!.end).toBeLessThan(1.35);
-  });
-
-  test("trim range leaves audio that is loud end to end alone", () => {
-    const sr = 8000;
-    const x = signal(sr * 2, sr);
-    expect(trimRange(x, sr)).toBeNull();
-  });
-
-  test("trim range gives up on pure silence", () => {
-    const sr = 8000;
-    expect(trimRange(new Float32Array(sr) as Samples, sr)).toBeNull();
+    expect(slice(x as Samples, sr, 10, 0)).toHaveLength(0);
+    expect(slice(x as Samples, sr, 0.1234, 0.1234)).toHaveLength(0);
   });
 });
 
@@ -329,177 +269,40 @@ describe("compact round trip", () => {
     expect(fine).toBeGreaterThanOrEqual(fast * 0.98);
   });
 
-  test("damaged phase works as an anchor: fine beats magnitude-only", async () => {
-    const sr = 8000;
-    const pcm = resample(signal(sr * 8, 44100), 44100, sr);
-    const spec = await encode(pcm, sr, { ...VOICE, mode: "exact", sr: 0, fineness: 1 });
-    jpegish(spec, 48);
-
-    const n = spec.phaseCos!.length;
-    const w = new Uint8Array(n);
-    for (let i = 0; i < n; i++) {
-      const cr = (spec.phaseCos![i]! - 127.5) / 127.5;
-      const cs = (spec.phaseSin![i]! - 127.5) / 127.5;
-      const h = Math.sqrt(cr * cr + cs * cs);
-      w[i] = Math.min(255, Math.round(h * 255));
-      const k = h > 1e-6 ? 1 / h : 0;
-      spec.phaseCos![i] = Math.max(0, Math.min(255, Math.round(cr * k * 127.5 + 127.5)));
-      spec.phaseSin![i] = Math.max(0, Math.min(255, Math.round(cs * k * 127.5 + 127.5)));
-    }
-    spec.phaseW = w;
-    spec.phaseWeak = true;
-
-    const fast = localCorrelation(pcm, await synthesise(spec), sr);
-    const fine = localCorrelation(
-      pcm,
-      await synthesise(spec, undefined, undefined, "fine"),
-      sr,
-    );
-    expect(fine).toBeGreaterThan(fast);
-  });
-
-  test("stored phase stays the best estimator, even on lossy images", async () => {
-    const sr = 8000;
-    const pcm = resample(signal(sr * 8, 44100), 44100, sr);
-    const spec = await encode(pcm, sr, { ...VOICE, mode: "exact", sr: 0, fineness: 1 });
-    jpegish(spec, 24);
-    expect(localCorrelation(pcm, await synthesise(spec), sr)).toBeGreaterThan(0.9);
-  });
 });
 
-function jpegish(spec: Spectrum, q: number, k = 0.04): void {
-  const bands = [spec.levels, spec.phaseCos, spec.phaseSin].filter(
-    (b): b is Uint8Array => b != null,
-  );
-  const frames = spec.meta.frames;
-  for (const band of bands) {
-    const step = 256 / q;
-    for (let i = 0; i < band.length; i++) {
-      const bx = (i % frames) >> 3;
-      const by = (i / frames) | 0;
-      const off = (((bx * 31 + by * 17) % q) - (q >> 1)) * step * k;
-      const v = Math.round(band[i]! / step) * step + off;
-      band[i] = v < 0 ? 0 : v > 255 ? 255 : v | 0;
-    }
-  }
-}
-
-const exactPhaseInline = (
-  pcm: Samples,
-  win: number,
-  hop: number,
-  bins: number,
-): { cos: Uint8Array; sin: Uint8Array } => {
-  const core = new Frames(win);
-  try {
-    const frames = Math.floor(pcm.length / hop) + 1;
-    const x = new Float64Array(pcm.length + win);
-    for (let i = 0; i < pcm.length; i++) x[win / 2 + i] = pcm[i]!;
-    const cos = new Uint8Array(frames * bins);
-    const sin = new Uint8Array(frames * bins);
-    const byte = (v: number): number => (v < 0 ? 0 : v > 255 ? 255 : v | 0);
-    const { re, im } = core.data();
-    for (let f = 0; f < frames; f++) {
-      core.analyse(x, f * hop);
-      for (let b = 0; b < bins; b++) {
-        const a = Math.atan2(im[b]!, re[b]!);
-        cos[f * bins + b] = byte(Math.round((Math.cos(a) * 0.5 + 0.5) * 255));
-        sin[f * bins + b] = byte(Math.round((Math.sin(a) * 0.5 + 0.5) * 255));
-      }
-    }
-    return { cos, sin };
-  } finally {
-    core.close();
-  }
-};
-
-const clicks = (a: Samples): number => {
-  let peak = 0;
-  for (let i = 0; i < a.length; i++) peak = Math.max(peak, Math.abs(a[i]!));
-  const thr = peak * 0.3;
-  let n = 0;
-  for (let i = 1; i < a.length; i++) if (Math.abs(a[i]! - a[i - 1]!) > thr) n++;
-  return n;
-};
-
-describe("reversible round trip", () => {
-  test("stored-phase reversible reconstruction is lossless and click-free", async () => {
+describe("precision PNG", () => {
+  test("keeps timing, amplitude and phase through a single spectrogram plane", async () => {
     const sr = 44100;
-    const pcm = signal(sr * 2, sr);
-    const spec = await encode(pcm, sr, { ...VOICE, mode: "exact", sr: 0, fineness: 1 });
-    expect(spec.meta.exact).toBe(true);
-
-    const back = await synthesise(spec);
-    expect(back.length).toBe(pcm.length);
-    expect(snr(pcm, back)).toBeGreaterThan(25);
-    expect(localCorrelation(pcm, back, sr)).toBeGreaterThan(0.99);
-    expect(clicks(back)).toBe(0);
-  });
-
-  test("survives aggressive JPEG (q=12) without clicks", async () => {
-    const sr = 44100;
-    const pcm = signal(sr * 2, sr);
-    const spec = await encode(pcm, sr, { ...VOICE, mode: "exact", sr: 0, fineness: 1 });
-    jpegish(spec, 12);
-
-    const back = await synthesise(spec);
-    expect(snr(pcm, back)).toBeGreaterThan(9);
-    expect(localCorrelation(pcm, back, sr)).toBeGreaterThan(0.9);
-    expect(clicks(back)).toBe(0);
-  });
-
-  test("survives typical JPEG (q=24) with good fidelity", async () => {
-    const sr = 44100;
-    const pcm = signal(sr * 2, sr);
-    const spec = await encode(pcm, sr, { ...VOICE, mode: "exact", sr: 0, fineness: 1 });
-    jpegish(spec, 24);
-
-    const back = await synthesise(spec);
-    expect(snr(pcm, back)).toBeGreaterThan(11);
-    expect(localCorrelation(pcm, back, sr)).toBeGreaterThan(0.95);
-    expect(clicks(back)).toBe(0);
-  });
-});
-
-describe("exact (2-band) mode", () => {
-  test("emits a readable magnitude band + phase band and round-trips losslessly", async () => {
-    const sr = 44100;
-    const pcm = signal(sr * 2, sr);
-    const spec = await encode(pcm, sr, { ...VOICE, mode: "exact", sr: 0, fineness: 1 });
-    expect(spec.meta.exact).toBe(true);
-
-    const { pixels, width, height } = exactPixels(spec);
-    const rows = stubFits(width) ? stubRows() : 0;
-    expect(height).toBe(2 * spec.meta.bins + rows);
-
-    const bandRows = Math.floor((height - rows) / 2);
-    const levels = sampleLevels(pixels, width, 0, bandRows, spec.meta.frames, spec.meta.bins);
-    const ph = samplePhase(pixels, width, bandRows, bandRows, spec.meta.frames, spec.meta.bins);
-    expect(ph.reliability).toBeGreaterThan(0.98);
-    const back = await synthesise({
-      meta: { ...spec.meta, exact: true },
-      levels,
-      phaseCos: ph.cos,
-      phaseSin: ph.sin,
-    });
-    expect(snr(pcm, back)).toBeGreaterThan(25);
-    expect(localCorrelation(pcm, back, sr)).toBeGreaterThan(0.99);
-    expect(clicks(back)).toBe(0);
-  });
-
-  test("exact phase bytes equal the atan2 definition they replace", async () => {
-    const sr = 32000;
-    const pcm = signal(sr, sr);
     for (const fineness of [0, 1, 2, 3, 4] as const) {
-      const spec = await encode(pcm, sr, { ...VOICE, mode: "exact", sr, fineness });
-      const ref = exactPhaseInline(pcm, spec.meta.win, spec.meta.hop, spec.meta.bins);
-      let differ = 0;
-      const n = spec.meta.frames * spec.meta.bins;
-      for (let i = 0; i < n; i++) {
-        if (spec.phaseCos![i] !== ref.cos[i]) differ++;
-        if (spec.phaseSin![i] !== ref.sin[i]) differ++;
-      }
-      expect([fineness, differ]).toEqual([fineness, 0]);
+      const n = 1403 + fineness;
+      const pcm = Float32Array.from({ length: n }, (_, i) => 0.61 + 0.24 * Math.sin(0.113 * i));
+      const spec = await encode(pcm, sr, { ...VOICE, mode: "exact", fineness });
+      const file = await spectrumToPng(spec);
+      const header = new Uint8Array(await file.slice(0, 33).arrayBuffer());
+      expect(header[24]).toBe(16);
+      expect(header[25]).toBe(2);
+      const name = downloadName("test.wav", spec.meta);
+      expect(metaFromName(name)).toEqual(spec.meta);
+      const { mode, spec: saved } = await imageToSpectrum(file, name);
+      expect(mode).toBe("exact");
+      expect(saved.precision).toEqual(spec.precision);
+      expect(saved.levels).toEqual(spec.levels);
+
+      const restored = await synthesise(saved);
+      expect(restored).toHaveLength(n);
+      expect(snr(pcm, restored)).toBeGreaterThan(75);
+      expect(await synthesise(saved, undefined, undefined, "fine")).toEqual(restored);
+    }
+  });
+
+  test("restores signed single samples and silence", async () => {
+    for (const input of [0, -0.4, 0.4]) {
+      const pcm = Float32Array.of(input);
+      const spec = await encode(pcm, 8000, { ...VOICE, mode: "exact" });
+      const [restored] = await synthesise(spec);
+      if (!input) expect(restored).toBe(0);
+      else expect(restored).toBeCloseTo(input, 4);
     }
   });
 
@@ -649,126 +452,6 @@ describe("shape", () => {
   });
 });
 
-describe("png", () => {
-  const plainChunk = (type: string, data: number[]): number[] => {
-    const body = [...type.split("").map(c => c.charCodeAt(0)), ...data];
-    let c = 0xffffffff;
-    for (const x of body) {
-      c ^= x;
-      for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1;
-    }
-    c = (c ^ 0xffffffff) >>> 0;
-    return [(data.length >>> 24) & 255, (data.length >>> 16) & 255, (data.length >>> 8) & 255, data.length & 255, ...body, (c >>> 24) & 255, (c >>> 16) & 255, (c >>> 8) & 255, c & 255];
-  };
-
-  test("tEXt rides along without breaking the file", () => {
-    const signature = [137, 80, 78, 71, 13, 10, 26, 10];
-    const ihdr = plainChunk("IHDR", [0, 0, 0, 4, 0, 0, 0, 4, 8, 6, 0, 0, 0]);
-    const iend = plainChunk("IEND", []);
-    const plain = Uint8Array.from([...signature, ...ihdr, ...iend]);
-
-    const out = withMeta(plain, "[3,8000,256,128,10,129,1280,4,-6.5,0]");
-    expect(isPng(out)).toBe(true);
-    expect(readMeta(out)).toBe("[3,8000,256,128,10,129,1280,4,-6.5,0]");
-  });
-
-  test("indexed output is a valid png with the right chunks", async () => {
-    const w = 7;
-    const h = 5;
-    const indices = new Uint8Array(w * h);
-    for (let i = 0; i < indices.length; i++) indices[i] = i % 16;
-    const palette = new Uint8Array(16 * 3);
-    for (let q = 0; q < 16; q++) {
-      palette[q * 3] = q * 17;
-      palette[q * 3 + 1] = q * 17;
-      palette[q * 3 + 2] = q * 17;
-    }
-    const bytes = await indexedPng(indices, w, h, 4, palette, "hello");
-
-    expect(isPng(bytes)).toBe(true);
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    let at = 8;
-    const seen: string[] = [];
-    while (at + 12 <= bytes.length) {
-      const len = view.getUint32(at);
-      seen.push(String.fromCharCode(...bytes.subarray(at + 4, at + 8)));
-      expect(view.getUint32(at + 8 + len)).toBe(crcOf(bytes, at + 4, at + 8 + len));
-      at += 12 + len;
-    }
-    expect(seen).toEqual(["IHDR", "PLTE", "tEXt", "IDAT", "IEND"]);
-    expect(bytes[24]).toBe(4);
-    expect(bytes[25]).toBe(3);
-    expect(readMeta(bytes)).toBe("hello");
-  });
-
-  test("indices survive packing at every bit depth", async () => {
-    const w = 13;
-    const h = 5;
-    for (const depth of [1, 2, 4, 6, 8]) {
-      const count = 1 << depth;
-      const indices = Uint8Array.from({ length: w * h }, (_, i) => i % count);
-      const palette = new Uint8Array(count * 3).fill(90);
-      const png = await indexedPng(indices, w, h, depth, palette, "m");
-
-      const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
-      let at = 8;
-      let idat: Uint8Array | null = null;
-      while (at + 12 <= png.length) {
-        const len = view.getUint32(at);
-        const type = String.fromCharCode(...png.subarray(at + 4, at + 8));
-        if (type === "IDAT") idat = png.subarray(at + 8, at + 8 + len);
-        at += 12 + len;
-      }
-      expect(idat).not.toBeNull();
-
-      const raw = new Uint8Array(
-        await new Response(
-          new Blob([idat! as BlobPart]).stream().pipeThrough(new DecompressionStream("deflate")),
-        ).arrayBuffer(),
-      );
-      const rowBytes = Math.ceil((w * depth) / 8);
-      expect(raw.length).toBe((rowBytes + 1) * h);
-
-      for (let y = 0; y < h; y++) {
-        let p = y * (rowBytes + 1) + 1;
-        expect(raw[y * (rowBytes + 1)]).toBe(0);
-        let acc = 0;
-        let bits = 0;
-        for (let x = 0; x < w; x++) {
-          while (bits < depth) {
-            acc = (acc << 8) | raw[p++]!;
-            bits += 8;
-          }
-          bits -= depth;
-          expect((acc >>> bits) & ((1 << depth) - 1)).toBe(indices[y * w + x]!);
-        }
-      }
-    }
-  });
-
-  test("eight bit indices round trip through the packer", async () => {
-    const w = 9;
-    const h = 3;
-    const indices = Uint8Array.from({ length: w * h }, (_, i) => (i * 29) & 255);
-    const palette = new Uint8Array(256 * 3).fill(120);
-    const bytes = await indexedPng(indices, w, h, 8, palette, "x");
-    expect(isPng(bytes)).toBe(true);
-    expect(bytes[24]).toBe(8);
-  });
-});
-
-function crcOf(b: Uint8Array, from: number, to: number): number {
-  const t = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    t[n] = c >>> 0;
-  }
-  let c = 0xffffffff;
-  for (let i = from; i < to; i++) c = t[(c ^ b[i]!) & 0xff]! ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
-
 describe("metadata", () => {
   const meta = {
     sr: 8000,
@@ -867,48 +550,26 @@ describe("metadata", () => {
   });
 });
 
-describe("reads our images with no metadata at all", () => {
-  const sr = 8000;
-
-  function box2(px: Uint8ClampedArray, w: number, h: number): { px: Uint8ClampedArray; w: number; h: number } {
-    const nw = w >> 1;
-    const nh = h >> 1;
-    const out = new Uint8ClampedArray(nw * nh * 4);
-    for (let y = 0; y < nh; y++)
-      for (let x = 0; x < nw; x++) {
-        let r = 0;
-        let g = 0;
-        let b = 0;
-        for (let dy = 0; dy < 2; dy++)
-          for (let dx = 0; dx < 2; dx++) {
-            const p = ((y * 2 + dy) * w + x * 2 + dx) * 4;
-            r += px[p]!;
-            g += px[p + 1]!;
-            b += px[p + 2]!;
-          }
-        const q = (y * nw + x) * 4;
-        out[q] = r / 4;
-        out[q + 1] = g / 4;
-        out[q + 2] = b / 4;
-        out[q + 3] = 255;
+describe("recognizes two-plane phase images", () => {
+  function twoPlanes() {
+    const width = 48;
+    const rows = 129;
+    const pixels = new Uint8ClampedArray(width * rows * 8);
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < width; x++) {
+        const p = (y * width + x) * 4;
+        const level = (x * 7 + y * 3) & 255;
+        pixels.set(RAMP.subarray(level * 3, level * 3 + 3), p);
+        pixels[p + 3] = 255;
+        pixels.set([x % 2 ? 0 : 255, 128, 0, 255], p + rows * width * 4);
       }
-    return { px: out, w: nw, h: nh };
+    }
+    return { pixels, width, rows };
   }
 
-  test("pixel signature recognizes the exact layout and rejects photos", async () => {
-    const pcm = signal(sr * 3, sr);
-    const spec = await encode(pcm, sr, { ...VOICE, mode: "exact", sr: 0, fineness: 1 });
-    const { pixels, width, height } = exactPixels(spec);
-    expect(recognizeExact(pixels, width, height)).toBe(true);
-
-    const fake = new Uint8ClampedArray(width * height * 4) as unknown as import("./arrays").Pixels;
-    for (let i = 0; i < fake.length; i += 4) {
-      fake[i] = Math.random() * 255;
-      fake[i + 1] = Math.random() * 255;
-      fake[i + 2] = Math.random() * 255;
-      fake[i + 3] = 255;
-    }
-    expect(recognizeExact(fake, width, height)).toBe(false);
+  test("identifies the phase plane independently of file metadata", () => {
+    const { pixels, width, rows } = twoPlanes();
+    expect(recognizeExact(pixels, width, rows * 2)).toBe(true);
   });
 
   test("black images and doodles are not mistaken for exact", () => {
@@ -926,19 +587,10 @@ describe("reads our images with no metadata at all", () => {
     expect(recognizeExact(img, 64, 32)).toBe(false);
   });
 
-  test("phase reliability drops when the image is downscaled, and synthesis falls back", async () => {
-    const pcm = signal(sr * 3, sr);
-    const spec = await encode(pcm, sr, { ...VOICE, mode: "exact", sr: 0, fineness: 1 });
-    const { pixels, width, height } = exactPixels(spec);
-    const bandRows = height >> 1;
-
-    const half = box2(pixels, width, height);
-    const halfRows = half.h >> 1;
-    const ph = samplePhase(half.px as unknown as import("./arrays").Pixels, half.w, halfRows, halfRows, half.w, halfRows);
-    expect(ph.reliability).toBeLessThan(0.8);
-
-    const full = samplePhase(pixels, width, bandRows, bandRows, spec.meta.frames, spec.meta.bins);
-    expect(full.reliability).toBeGreaterThan(0.95);
+  test("downsampling incompatible adjacent phases lowers confidence", () => {
+    const { pixels, width, rows } = twoPlanes();
+    expect(samplePhase(pixels, width, rows, rows, width, rows).reliability).toBeGreaterThan(0.99);
+    expect(samplePhase(pixels, width, rows, rows, width / 2, rows).reliability).toBeLessThan(0.01);
   });
 
   test("geometry meta keeps win/bins consistent", () => {
@@ -1002,52 +654,40 @@ describe("level bytes", () => {
   });
 });
 
-describe("floor relaxation", () => {
-  const rms = (x: Samples): number => {
-    let acc = 0;
-    for (const v of x) acc += v * v;
-    return Math.sqrt(acc / x.length);
-  };
+describe("compact reconstruction boundaries", () => {
+  const sr = 8000;
 
-  const quiet = async (bits: number, relax: boolean): Promise<number> => {
-    TUNE.relaxFloor = relax;
-    try {
-      const frames = 40;
-      const hop = 128;
-      const meta = {
-        sr: 8000,
-        win: 512,
-        hop,
-        frames,
-        bins: 257,
-        samples: frames * hop,
-        bits,
-        ref: 0,
-        exact: false,
-      };
-      const spec: Spectrum = {
-        meta,
-        levels: new Uint8Array(frames * meta.bins),
-        phaseCos: null,
-        phaseSin: null,
-      };
-      return rms(await synthesise(spec));
-    } finally {
-      TUNE.relaxFloor = true;
+  test("round-trips silence at each bit depth without introducing a noise floor", async () => {
+    for (const bits of [2, 4, 8]) {
+      const spec = await encode(new Float32Array(sr), sr, { ...VOICE, bits });
+      const out = await synthesise(spec);
+      expect(out.length).toBe(sr);
+      expect(out.every(v => v === 0)).toBe(true);
     }
-  };
-
-  test("a flat-zero spectrum comes back silent at low bit depths", async () => {
-    const off = await quiet(4, false);
-    const on = await quiet(4, true);
-    expect(off).toBeGreaterThan(1e-4);
-    expect(on).toBeLessThan(off / 1000);
   });
 
-  test("leaves high bit depths alone", async () => {
-    const off = await quiet(8, false);
-    const on = await quiet(8, true);
-    expect(on).toBe(off);
+  test("keeps the only sample of a short impulse audible", async () => {
+    const spec = await encode(Float32Array.of(0.5), sr, { ...VOICE, fineness: 0 });
+    const out = await synthesise(spec);
+    expect(out.length).toBe(1);
+    expect(Math.abs(out[0]!)).toBeGreaterThan(0.1);
+  });
+
+  test("refines shallow quantization without runaway amplitudes or backwards progress", async () => {
+    const pcm = Float32Array.from({ length: 3200 }, (_, i) => {
+      const t = i / sr;
+      return 0.3 * (0.6 + 0.4 * Math.sin(Math.PI * t)) *
+        (Math.sin(2 * Math.PI * 261.6 * t) + 0.8 * Math.sin(2 * Math.PI * 329.6 * t) +
+          0.6 * Math.sin(2 * Math.PI * 392 * t)) * Math.exp(-1.5 * t);
+    });
+    const spec = await encode(pcm, sr, { ...VOICE, bits: 2, fineness: 0 });
+    const progress: number[] = [];
+    const out = await synthesise(spec, undefined, p => progress.push(p), "fine");
+    expect(out.length).toBe(pcm.length);
+    expect(out.every(Number.isFinite)).toBe(true);
+    expect(out.some(v => Math.abs(v) > 0.1)).toBe(true);
+    expect(progress).toEqual(progress.toSorted((a, b) => a - b));
+    expect(progress.at(-1)).toBe(1);
   });
 });
 
@@ -1063,7 +703,7 @@ describe("image footprint", () => {
     expect(Math.max(...px) / Math.min(...px)).toBeLessThan(1.05);
   });
 
-  test("the reversible layout costs one extra band", () => {
+  test("preserve phase reserves twice the per-cell storage budget", () => {
     const c = shapeFor(VOICE, 8000, SAMPLES);
     const r = shapeFor({ ...VOICE, mode: "exact" }, 8000, SAMPLES);
     expect(r.frames * r.bins * BANDS).toBe(BANDS * (c.frames * c.bins));
@@ -1071,6 +711,19 @@ describe("image footprint", () => {
 });
 
 describe("how it yields", () => {
+  test("cancels an in-flight refinement and can restore the spectrum again", async () => {
+    const sr = 8000;
+    const spec = await encode(signal(sr, sr), sr, { ...VOICE, fineness: 0 });
+    let alive = true;
+    const pending = synthesise(spec, () => alive, progress => {
+      if (progress > 0.55) alive = false;
+    }, "fine");
+    await expect(pending).rejects.toMatchObject({ name: "Aborted" });
+    const pcm = await synthesise(spec);
+    expect(pcm.length).toBe(sr);
+    expect(pcm.every(Number.isFinite)).toBe(true);
+  });
+
   test("yields through a message channel, not a timer the browser clamps to 4 ms", async () => {
     const sr = 8000;
     const spec = await encode(signal(sr * 4, sr), sr, VOICE);

@@ -2,8 +2,14 @@
   "compilerOptions": {
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.node.tsbuildinfo",
     "target": "es2023",
-    "lib": ["ES2023", "DOM"],
-    "types": ["bun"],
+    "lib": [
+      "ES2023",
+      "DOM"
+    ],
+    "types": [
+      "node",
+      "vite/client"
+    ],
     "module": "esnext",
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,
@@ -14,7 +20,6 @@
     "isolatedModules": true,
     "jsx": "react-jsx",
     "skipLibCheck": true,
-
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
@@ -23,6 +28,11 @@
     "noFallthroughCasesInSwitch": true,
     "erasableSyntaxOnly": true
   },
-  "include": ["scripts", "bench", "app"],
-  "exclude": ["app/browser.d.ts"]
+  "include": [
+    "scripts",
+    "bench",
+    "vite.config.ts",
+    "app/**/*.d.ts",
+    "app/**/*.test.ts"
+  ]
 }

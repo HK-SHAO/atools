@@ -1,219 +1,279 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { Samples } from "../lib/arrays";
+import { LANG, t } from "../lib/i18n";
+import { SR_MAX, SR_MIN } from "../lib/params";
+import type { Meta, Spectrum } from "../lib/spectrum";
 
-export function clock(t: number): string {
-  const safe = Math.max(0, t);
+const shortTime = new Intl.NumberFormat(LANG, {
+  style: "unit", unit: "second", unitDisplay: "narrow",
+  minimumFractionDigits: 2, maximumFractionDigits: 2,
+});
+const spokenTime = new Intl.NumberFormat(LANG, {
+  style: "unit", unit: "second", unitDisplay: "long", maximumFractionDigits: 3,
+});
+
+export function clock(seconds: number, duration = seconds): string {
+  const safe = Math.max(0, seconds);
+  if (duration < 10) return shortTime.format(safe);
   const m = Math.floor(safe / 60);
   const s = Math.floor(safe % 60);
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+interface Session {
+  context: AudioContext;
+  finishStart: (() => void) | null;
+  clip: AudioBuffer | null;
+  node: AudioBufferSourceNode | null;
+  from: number;
+  started: number;
+  frame: number;
+}
+
+function disconnect(session: Session, ended = false): void {
+  cancelAnimationFrame(session.frame);
+  session.frame = 0;
+  const node = session.node;
+  session.node = null;
+  if (!node) return;
+  node.onended = null;
+  if (!ended) node.stop();
+  node.disconnect();
+}
+
 export function usePlayback(
+  spec: Spectrum,
   audio: Samples | null,
-  sr: number,
-  duration: number,
   prepare: () => Promise<Samples | null>,
+  blocked = false,
 ) {
-  const [playing, setPlaying] = useState<{ of: number | null; on: boolean }>({ of: null, on: false });
-
-  const ctxRef = useRef<AudioContext | null>(null);
-  const bufRef = useRef<AudioBuffer | null>(null);
-
-  const bufPcmRef = useRef<Samples | null>(null);
-  const nodeRef = useRef<AudioBufferSourceNode | null>(null);
-  const rafRef = useRef(0);
-  const posRef = useRef(0);
-
+  const { meta } = spec;
+  const duration = meta.samples / meta.sr;
+  const [playing, setPlaying] = useState<Meta | null>(null);
+  const [failed, setFailed] = useState<Meta | null>(null);
+  const [wasBlocked, setWasBlocked] = useState(blocked);
+  const context = useRef<AudioContext | null>(null);
+  const active = useRef<Session | null>(null);
+  const position = useRef(0);
+  const preview = useRef(false);
+  const timelineRef = useRef<HTMLInputElement>(null);
   const headRef = useRef<HTMLDivElement>(null);
   const timeRef = useRef<HTMLSpanElement>(null);
 
-  const liveRef = useRef(false);
-  const startedRef = useRef(-1);
-  const playingRef = useRef(false);
-  const mark = useCallback(
-    (on: boolean) => {
-      playingRef.current = on;
-      setPlaying({ of: duration, on });
-    },
-    [duration],
-  );
-  const live = playing.of === duration && playing.on;
-
-  const paint = useCallback(
-    (pos: number) => {
-      const at = duration > 0 ? Math.min(1, Math.max(0, pos / duration)) : 0;
-      const head = headRef.current;
-      if (head) {
-        head.style.left = `${at * 100}%`;
-        head.style.opacity = at <= 0 && !liveRef.current ? "0" : "1";
-      }
-      if (timeRef.current) timeRef.current.textContent = clock(Math.min(pos, duration));
-    },
-    [duration],
-  );
-
-  const halt = useCallback(() => {
-    if (rafRef.current) cancelAnimationFrame(rafRef.current);
-    rafRef.current = 0;
-    const node = nodeRef.current;
-    nodeRef.current = null;
-    if (!node) return;
-    node.onended = null;
-    try {
-      node.stop();
-    } catch {}
-    node.disconnect();
-  }, []);
-
-  const ensure = useCallback(async (): Promise<AudioContext | null> => {
-    let pcm = audio;
-    if (!pcm) {
-      pcm = await prepare();
-      if (!pcm) return null;
-    }
-    const ctx = ctxRef.current;
-    if (!ctx) return null;
-    const buf = bufRef.current;
-    if (!buf || bufPcmRef.current !== pcm || buf.sampleRate !== sr) {
-      const next = ctx.createBuffer(1, pcm.length, sr);
-      next.copyToChannel(pcm, 0);
-      bufRef.current = next;
-      bufPcmRef.current = pcm;
-    }
-    return ctx;
-  }, [audio, prepare, sr]);
-
-  const start = useCallback(
-    async (at: number) => {
-      playingRef.current = true;
-      void ctxRef.current?.resume().catch(() => {});
-      let ctx: AudioContext | null = null;
-      try {
-        ctx = await ensure();
-      } catch (e) {
-        console.error(e);
-      }
-      if (!ctx) {
-        playingRef.current = false;
-        return;
-      }
-      halt();
-
-      const node = ctx.createBufferSource();
-      node.buffer = bufRef.current;
-      node.connect(ctx.destination);
-
-      const from = Math.min(Math.max(0, at), Math.max(0, duration - 0.005));
-      node.onended = () => {
-        if (nodeRef.current !== node) return;
-        nodeRef.current = null;
-        if (rafRef.current) cancelAnimationFrame(rafRef.current);
-        rafRef.current = 0;
-        posRef.current = duration;
-        paint(duration);
-        mark(false);
-      };
-
-      node.start(0, from);
-      nodeRef.current = node;
-      startedRef.current = from;
-      const t0 = ctx.currentTime;
-      liveRef.current = true;
-      mark(true);
-
-      const tick = () => {
-        if (nodeRef.current !== node) return;
-        const pos = from + (ctx.currentTime - t0);
-        posRef.current = Math.min(Math.max(0, pos), duration);
-        paint(posRef.current);
-        rafRef.current = requestAnimationFrame(tick);
-      };
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
-      rafRef.current = requestAnimationFrame(tick);
-    },
-    [duration, ensure, halt, paint, mark],
-  );
-
-  const toggle = useCallback(() => {
-    if (nodeRef.current) {
-      const at = posRef.current;
-      halt();
-      paint(at);
-      mark(false);
-      return;
-    }
-    void start(posRef.current >= duration - 0.02 ? 0 : posRef.current);
-  }, [duration, halt, paint, start, mark]);
-
-  const seek = useCallback(
-    (ratio: number) => {
-      const pos = Math.min(duration, Math.max(0, ratio * duration));
-      posRef.current = pos;
-      liveRef.current = true;
-      paint(pos);
-      void start(pos);
-    },
-    [duration, paint, start],
-  );
-
-  const scrub = useCallback(
-    (ratio: number) => {
-      const pos = Math.min(duration, Math.max(0, ratio * duration));
-      posRef.current = pos;
-      liveRef.current = true;
-      paint(pos);
-    },
-    [duration, paint],
-  );
-
-  const commit = useCallback(() => {
-    if (Math.abs(posRef.current - startedRef.current) > 1e-4) void start(posRef.current);
-  }, [start]);
-
-  useEffect(() => {
-    halt();
-    posRef.current = 0;
-    startedRef.current = -1;
-    liveRef.current = false;
-    playingRef.current = false;
-    paint(0);
-  }, [halt, paint]);
-
-  useEffect(() => {
-    if (duration <= 0 || ctxRef.current) return;
-    ctxRef.current = new AudioContext();
+  const paint = useCallback((seconds: number) => {
+    const percentage = duration > 0 ? Math.min(100, Math.max(0, seconds / duration * 100)) : 0;
+    const text = clock(Math.min(seconds, duration), duration);
+    const head = headRef.current;
+    if (head) head.style.transform = `translateX(${percentage}%)`;
+    const time = timeRef.current;
+    if (time && time.textContent !== text) time.textContent = text;
+    const timeline = timelineRef.current;
+    if (!timeline) return;
+    const step = Math.round(percentage);
+    const value = String(step);
+    if (timeline.value !== value) timeline.value = value;
+    const spoken = duration < 60 ? spokenTime.format(step * duration / 100) : text;
+    if (timeline.getAttribute("aria-valuetext") !== spoken) timeline.setAttribute("aria-valuetext", spoken);
   }, [duration]);
 
-  const followedRef = useRef<Samples | null>(null);
-  useEffect(() => {
-    if (!playingRef.current || followedRef.current === audio) return;
-    followedRef.current = audio;
-    if (audio && bufPcmRef.current === audio) return;
-    const resume = () => {
-      if (playingRef.current) void start(posRef.current);
+  const elapsed = useCallback(() => {
+    const session = active.current;
+    return session?.node
+      ? Math.min(duration, session.from + session.context.currentTime - session.started)
+      : position.current;
+  }, [duration]);
+
+  const stop = useCallback((release = false, ended = false) => {
+    const session = active.current;
+    active.current = null;
+    const pending = session !== null && session.clip === null;
+    if (session) {
+      session.finishStart?.();
+      disconnect(session, ended);
+      session.clip = null;
+    }
+    const current = context.current;
+    if (!current) return;
+    if (release || pending) {
+      context.current = null;
+      void current.close().catch(() => {});
+    } else if (session) {
+      void current.suspend().catch(() => {
+        if (context.current !== current || active.current) return;
+        context.current = null;
+        void current.close().catch(() => {});
+      });
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    position.current = 0;
+    preview.current = false;
+    paint(0);
+
+    const hide = () => {
+      position.current = elapsed();
+      preview.current = false;
+      stop(true);
+      setPlaying(null);
+      paint(position.current);
     };
-    if (audio) void start(posRef.current);
-    else void prepare().then(y => (y ? resume() : undefined));
-  }, [audio, prepare, start]);
+    window.addEventListener("pagehide", hide);
+    return () => {
+      window.removeEventListener("pagehide", hide);
+      stop(true);
+    };
+  }, [spec, elapsed, paint, stop]);
 
-  useEffect(
-    () => () => {
-      halt();
-      const ctx = ctxRef.current;
-      ctxRef.current = null;
-      bufRef.current = null;
-      bufPcmRef.current = null;
-      void ctx?.close();
-    },
-    [halt],
-  );
+  useLayoutEffect(() => {
+    if (!blocked) return;
+    position.current = elapsed();
+    preview.current = false;
+    stop(true);
+    paint(position.current);
+  }, [blocked, elapsed, paint, stop]);
 
-  const nudge = useCallback(
-    (delta: number) => {
-      seek(duration > 0 ? (posRef.current + delta * duration) / duration : 0);
-    },
-    [duration, seek],
-  );
+  if (blocked !== wasBlocked) {
+    setWasBlocked(blocked);
+    if (blocked) {
+      setPlaying(null);
+      setFailed(null);
+    }
+  }
 
-  return { playing: live, toggle, seek, scrub, commit, nudge, headRef, timeRef };
+  const fail = useCallback(() => {
+    stop(true);
+    setPlaying(null);
+    setFailed(meta);
+    if (!preview.current) paint(position.current);
+  }, [meta, paint, stop]);
+
+  const play = useCallback((session: Session, clip: AudioBuffer) => {
+    const node = session.context.createBufferSource();
+    const from = Math.min(position.current, (clip.length - 1) / meta.sr);
+    const bufferTime = clip.sampleRate / meta.sr;
+    try {
+      node.buffer = clip;
+      node.playbackRate.value = 1 / bufferTime;
+      node.connect(session.context.destination);
+      node.start(0, from * bufferTime);
+    } catch (error) {
+      node.disconnect();
+      throw error;
+    }
+    session.node = node;
+    session.from = from;
+    session.started = session.context.currentTime;
+    node.onended = () => {
+      if (active.current !== session || session.node !== node) return;
+      stop(false, true);
+      position.current = duration;
+      setPlaying(null);
+      if (!preview.current) paint(duration);
+    };
+    const track = () => {
+      if (!preview.current) paint(elapsed());
+      session.frame = requestAnimationFrame(track);
+    };
+    session.frame = requestAnimationFrame(track);
+  }, [duration, elapsed, meta.sr, paint, stop]);
+
+  const start = useCallback(async () => {
+    if (blocked || duration <= 0) return;
+    if (position.current >= duration) position.current = 0;
+    setFailed(null);
+    if (!preview.current) paint(position.current);
+
+    let session: Session;
+    try {
+      const current = context.current ??= new AudioContext();
+      session = { context: current, finishStart: null, clip: null, node: null, from: 0, started: 0, frame: 0 };
+    } catch {
+      fail();
+      return;
+    }
+    active.current = session;
+    setPlaying(meta);
+    const cancelled = new Promise<null>(resolve => {
+      session.finishStart = () => resolve(null);
+    });
+    try {
+      const running = session.context.resume().then(() => true, () => false);
+      const pcm = audio ?? await Promise.race([prepare(), cancelled]);
+      if (active.current !== session) return;
+      if (!pcm?.length) {
+        stop(true);
+        setPlaying(null);
+        return;
+      }
+      const resumed = await Promise.race([running, cancelled]);
+      if (active.current !== session) return;
+      if (!resumed) {
+        fail();
+        return;
+      }
+
+      const bufferRate = Math.min(SR_MAX, Math.max(SR_MIN, meta.sr));
+      const clip = session.context.createBuffer(1, pcm.length, bufferRate);
+      clip.copyToChannel(pcm, 0);
+      session.clip = clip;
+      play(session, clip);
+    } catch {
+      if (active.current === session) fail();
+    } finally {
+      session.finishStart?.();
+      session.finishStart = null;
+    }
+  }, [audio, blocked, duration, fail, meta, paint, play, prepare, stop]);
+
+  const toggle = useCallback(() => {
+    if (blocked) return;
+    if (!active.current) {
+      void start();
+      return;
+    }
+    position.current = elapsed();
+    stop();
+    if (!preview.current) paint(position.current);
+    setPlaying(null);
+  }, [blocked, elapsed, paint, start, stop]);
+
+  const scrub = useCallback((ratio: number) => {
+    if (blocked) return;
+    preview.current = true;
+    paint(ratio * duration);
+  }, [blocked, duration, paint]);
+
+  const cancelScrub = useCallback(() => {
+    preview.current = false;
+    paint(elapsed());
+  }, [elapsed, paint]);
+
+  const seek = useCallback((ratio: number) => {
+    if (blocked) return;
+    preview.current = false;
+    const at = Math.min(1, Math.max(0, ratio)) * duration;
+    position.current = at;
+    paint(at);
+
+    const session = active.current;
+    if (!session) return;
+    if (at >= duration) {
+      stop();
+      setPlaying(null);
+    } else if (session.clip) {
+      disconnect(session);
+      try {
+        play(session, session.clip);
+      } catch {
+        fail();
+      }
+    }
+  }, [blocked, duration, fail, paint, play, stop]);
+
+  return {
+    playing: !blocked && playing === meta,
+    error: failed === meta ? t("errPlay") : null,
+    toggle, seek, scrub, cancelScrub, timelineRef, headRef, timeRef,
+  };
 }

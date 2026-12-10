@@ -1,4 +1,4 @@
-import { t } from "./i18n";
+import { t } from "./i18n.ts";
 
 export type Mode = "compact" | "exact";
 
@@ -72,5 +72,3 @@ export const clampEncode = (e: Encode, srcSr: number): Encode => {
   const fmax = e.fmax > 0 && e.fmax < nyq ? Math.round(e.fmax) : 0;
   return { ...e, sr, fmax };
 };
-
-export const reopen = (e: Encode): Encode => ({ ...e, start: 0, end: 0 });

@@ -1,41 +1,41 @@
 ///|
-let stub_rows : Int = 8
+let stub_rows : Int32 = 8
 
 ///|
-let stub_sync : Int = 0b1010
+let stub_sync : Int32 = 0b1010
 
 ///|
-let stub_magic : Int = 0b1011
+let stub_magic : Int32 = 0b1011
 
 ///|
-let stub_dark : Int = 20
+let stub_dark : Int32 = 20
 
 ///|
-let stub_light : Int = 230
+let stub_light : Int32 = 230
 
 ///|
-let stub_crc_poly : Int = 0x07
+let stub_crc_poly : Int32 = 0x07
 
 ///|
-let stub_bits_cap : Int = 64
+let stub_bits_cap : Int32 = 64
 
 ///|
-let stub_min_decode : Int = 46
+let stub_min_decode : Int32 = 46
 
 ///|
-let stub_sr : FixedArray[Int] = [
+let stub_sr : FixedArray[Int32] = [
   8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000,
   176400, 192000,
 ]
 
 ///|
-let stub_wins : FixedArray[Int] = [256, 512, 1024, 2048]
+let stub_wins : FixedArray[Int32] = [256, 512, 1024, 2048]
 
 ///|
-let stub_width_bits : FixedArray[Int] = [8, 12, 16, 0]
+let stub_width_bits : FixedArray[Int32] = [8, 12, 16, 0]
 
 ///|
-fn stub_index(t : FixedArray[Int], v : Int) -> Int {
+fn stub_index(t : FixedArray[Int32], v : Int32) -> Int32 {
   let mut i = 0
   while i < t.length() {
     if t.unsafe_get(i) == v {
@@ -47,7 +47,7 @@ fn stub_index(t : FixedArray[Int], v : Int) -> Int {
 }
 
 ///|
-fn stub_width_index(w : Int) -> Int {
+fn stub_width_index(w : Int32) -> Int32 {
   if w <= 0xff {
     0
   } else if w <= 0xfff {
@@ -58,7 +58,7 @@ fn stub_width_index(w : Int) -> Int {
 }
 
 ///|
-fn stub_bit_px(w : Int) -> Int {
+fn stub_bit_px(w : Int32) -> Int32 {
   if w >= 160 {
     4
   } else if w >= 70 {
@@ -69,17 +69,17 @@ fn stub_bit_px(w : Int) -> Int {
 }
 
 ///|
-fn stub_total_bits(w : Int) -> Int {
+fn stub_total_bits(w : Int32) -> Int32 {
   25 + stub_width_bits.unsafe_get(stub_width_index(w))
 }
 
 ///|
-fn stub_span(w : Int) -> Int {
+fn stub_span(w : Int32) -> Int32 {
   2 + stub_total_bits(w) * stub_bit_px(w)
 }
 
 ///|
-fn stub_crc8(bits : FixedArray[Int], from : Int, len : Int) -> Int {
+fn stub_crc8(bits : FixedArray[Int32], from : Int32, len : Int32) -> Int32 {
   let mut crc = 0xff
   for i = 0; i < len; i = i + 1 {
     crc = crc ^ (bits.unsafe_get(from + i) << 7)
@@ -95,7 +95,12 @@ fn stub_crc8(bits : FixedArray[Int], from : Int, len : Int) -> Int {
 }
 
 ///|
-fn stub_push(bits : FixedArray[Int], at : Int, v : Int, n : Int) -> Int {
+fn stub_push(
+  bits : FixedArray[Int32],
+  at : Int32,
+  v : Int32,
+  n : Int32,
+) -> Int32 {
   for i = 0; i < n; i = i + 1 {
     bits.unsafe_set(at + i, (v >> (n - 1 - i)) & 1)
   }
@@ -103,7 +108,7 @@ fn stub_push(bits : FixedArray[Int], at : Int, v : Int, n : Int) -> Int {
 }
 
 ///|
-fn stub_get(bits : FixedArray[Int], at : Int, n : Int) -> Int {
+fn stub_get(bits : FixedArray[Int32], at : Int32, n : Int32) -> Int32 {
   let mut v = 0
   for i = 0; i < n; i = i + 1 {
     v = (v << 1) | bits.unsafe_get(at + i)
@@ -113,12 +118,12 @@ fn stub_get(bits : FixedArray[Int], at : Int, n : Int) -> Int {
 
 ///|
 fn stub_encode(
-  bits : FixedArray[Int],
-  w : Int,
-  sr : Int,
-  win : Int,
-  exact : Int,
-) -> Int {
+  bits : FixedArray[Int32],
+  w : Int32,
+  sr : Int32,
+  win : Int32,
+  exact : Int32,
+) -> Int32 {
   let si = stub_index(stub_sr, sr)
   let wi = stub_index(stub_wins, win)
   if si < 0 || wi < 0 || w < 2 || w > 0xffff {
@@ -137,7 +142,7 @@ fn stub_encode(
 }
 
 ///|
-fn stub_lum_at(bits : FixedArray[Int], x : Int, w : Int) -> Int {
+fn stub_lum_at(bits : FixedArray[Int32], x : Int32, w : Int32) -> Int32 {
   let span = stub_span(w)
   let step = stub_bit_px(w)
   let mut at = -1
@@ -160,14 +165,14 @@ fn stub_lum_at(bits : FixedArray[Int], x : Int, w : Int) -> Int {
 ///|
 /// Returns the number of metadata rows reserved in an image.
 #export_name("dsp_stub_rows")
-pub fn stub_rows_of() -> Int {
+pub fn stub_rows_of() -> Int32 {
   stub_rows
 }
 
 ///|
 /// Returns a supported sample rate by index, or zero.
 #export_name("dsp_stub_sr")
-pub fn stub_sr_at(i : Int) -> Int {
+pub fn stub_sr_at(i : Int32) -> Int32 {
   if i < 0 || i >= stub_sr.length() {
     0
   } else {
@@ -178,7 +183,7 @@ pub fn stub_sr_at(i : Int) -> Int {
 ///|
 /// Returns a supported window size by index, or zero.
 #export_name("dsp_stub_win")
-pub fn stub_win_at(i : Int) -> Int {
+pub fn stub_win_at(i : Int32) -> Int32 {
   if i < 0 || i >= stub_wins.length() {
     0
   } else {
@@ -189,28 +194,28 @@ pub fn stub_win_at(i : Int) -> Int {
 ///|
 /// Returns the byte capacity needed to paint an RGBA metadata strip.
 #export_name("dsp_stub_paint_bytes")
-pub fn stub_paint_bytes(w : Int) -> Int {
+pub fn stub_paint_bytes(w : Int32) -> Int32 {
   w * stub_rows * 4
 }
 
 ///|
 /// Returns the byte capacity needed for a luma metadata profile.
 #export_name("dsp_stub_luma_bytes")
-pub fn stub_luma_bytes(w : Int) -> Int {
+pub fn stub_luma_bytes(w : Int32) -> Int32 {
   w
 }
 
 ///|
 /// Returns the double capacity needed to decode a luma profile.
 #export_name("dsp_stub_decode_words")
-pub fn stub_decode_words(n : Int) -> Int {
+pub fn stub_decode_words(n : Int32) -> Int32 {
   3 * n + 8
 }
 
 ///|
 /// Reports whether an image width can hold the metadata strip.
 #export_name("dsp_stub_fits")
-pub fn stub_fits(w : Int) -> Int {
+pub fn stub_fits(w : Int32) -> Int32 {
   if w >= stub_span(w) + 2 && w >= stub_min_decode {
     1
   } else {
@@ -221,7 +226,13 @@ pub fn stub_fits(w : Int) -> Int {
 ///|
 /// Paints an RGBA metadata strip into an open job arena.
 #export_name("dsp_stub_paint")
-pub fn stub_paint(h : Int, w : Int, sr : Int, win : Int, exact : Int) -> Int {
+pub fn stub_paint(
+  h : Int32,
+  w : Int32,
+  sr : Int32,
+  win : Int32,
+  exact : Int32,
+) -> Int32 {
   if job_seg(h) < 0 {
     return 0
   }
@@ -231,7 +242,7 @@ pub fn stub_paint(h : Int, w : Int, sr : Int, win : Int, exact : Int) -> Int {
     return 0
   }
   let dst = job_b(h)
-  let alpha : UInt = 255 << 24
+  let alpha : UInt32 = 255 << 24
   for x = 0; x < w; x = x + 1 {
     let lum = stub_lum_at(bits, x, w)
     let px = (lum | (lum << 8) | (lum << 16)).reinterpret_as_uint() | alpha
@@ -245,7 +256,13 @@ pub fn stub_paint(h : Int, w : Int, sr : Int, win : Int, exact : Int) -> Int {
 ///|
 /// Writes a luma metadata profile into an open job arena.
 #export_name("dsp_stub_luma")
-pub fn stub_luma(h : Int, w : Int, sr : Int, win : Int, exact : Int) -> Int {
+pub fn stub_luma(
+  h : Int32,
+  w : Int32,
+  sr : Int32,
+  win : Int32,
+  exact : Int32,
+) -> Int32 {
   if job_seg(h) < 0 {
     return 0
   }
@@ -262,14 +279,19 @@ pub fn stub_luma(h : Int, w : Int, sr : Int, win : Int, exact : Int) -> Int {
 }
 
 ///|
-fn stub_run(mem : FixedArray[Double], runs : Int, i : Int, field : Int) -> Int {
+fn stub_run(
+  mem : FixedArray[Double],
+  runs : Int32,
+  i : Int32,
+  field : Int32,
+) -> Int32 {
   mem.unsafe_get(runs + 2 * i + field).to_int()
 }
 
 ///|
 /// Decodes a luma metadata profile in an open job arena.
 #export_name("dsp_stub_decode")
-pub fn stub_decode(h : Int, n : Int) -> Int {
+pub fn stub_decode(h : Int32, n : Int32) -> Int32 {
   if job_seg(h) < 0 {
     return 0
   }

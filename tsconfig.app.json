@@ -2,11 +2,14 @@
   "compilerOptions": {
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.app.tsbuildinfo",
     "target": "es2023",
-    "lib": ["ES2023", "DOM"],
-    "types": [],
+    "lib": [
+      "ES2023",
+      "DOM"
+    ],
+    "types": [
+      "vite/client"
+    ],
     "skipLibCheck": true,
-
-    /* Bundler mode */
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
@@ -15,8 +18,6 @@
     "noEmit": true,
     "isolatedModules": true,
     "jsx": "react-jsx",
-
-    /* Linting */
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
@@ -25,6 +26,10 @@
     "noFallthroughCasesInSwitch": true,
     "erasableSyntaxOnly": true
   },
-  "include": ["app"],
-  "exclude": ["app/index.ts", "app/**/*.test.ts", "app/**/*.test.tsx"]
+  "include": [
+    "app"
+  ],
+  "exclude": [
+    "app/**/*.test.ts"
+  ]
 }

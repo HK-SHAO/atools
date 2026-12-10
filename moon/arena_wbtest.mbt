@@ -1,5 +1,5 @@
 ///|
-fn release_jobs(handles : FixedArray[Int]) -> Unit {
+fn release_jobs(handles : FixedArray[Int32]) -> Unit {
   for h in handles {
     if h >= 1 {
       job_close(h)

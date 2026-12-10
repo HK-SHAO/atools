@@ -1,97 +1,70 @@
+import kernelUrl from "../../moon/_build/wasm/release/build/dsp.wasm?url";
 import { audit } from "../lib/audit";
+import { decodeAudioFallback } from "../lib/audio-codecs";
 import { startKernel } from "../lib/dsp";
 import { t } from "../lib/i18n";
 import { imageToSpectrum, spectrumToPng } from "../lib/image";
-import { compare } from "../lib/metric";
 import { resample } from "../lib/resample";
-import { Aborted, encode, synthesise, type Spectrum } from "../lib/spectrum";
-import type { FromWorker, JobRequest, ToWorker } from "./pipeline";
+import { cutoffOf, encode, synthesise, type Spectrum } from "../lib/spectrum";
+import type { FromWorker, Job } from "./pipeline";
 
 interface WorkerGlobal {
   postMessage(message: FromWorker, transfer?: Transferable[]): void;
-  onmessage: ((event: MessageEvent<ToWorker>) => void) | null;
+  onmessage: ((event: MessageEvent<Job>) => void) | null;
 }
 
 const worker = self as unknown as WorkerGlobal;
 
-const ready = startKernel({ fft: true });
+const specBuffers = (spec: Spectrum): ArrayBuffer[] =>
+  [spec.levels, spec.phaseCos, spec.phaseSin, spec.phaseW, spec.precision?.low, spec.precision?.angle]
+    .map(view => view?.buffer)
+    .filter((buffer): buffer is ArrayBuffer => buffer instanceof ArrayBuffer);
 
-const cancelled = new Set<number>();
-let queue = Promise.resolve();
-
-const strip = (buffers: (ArrayBufferLike | undefined)[]): Transferable[] =>
-  buffers.filter((buffer): buffer is ArrayBufferLike => buffer !== undefined) as Transferable[];
-
-const specBuffers = (spec: Spectrum): Transferable[] =>
-  strip([spec.levels.buffer, spec.phaseCos?.buffer, spec.phaseSin?.buffer, spec.phaseW?.buffer]);
-
-async function run(request: JobRequest): Promise<void> {
-  const { id } = request;
-  const alive = (): boolean => !cancelled.has(id);
-  const report = (value: number): void => worker.postMessage({ id, kind: "progress", value });
+async function run(request: Job): Promise<void> {
+  const report = (value: number): void => worker.postMessage({ kind: "progress", value });
 
   try {
-    await ready;
-    if (!alive()) throw new Aborted();
-    if (request.kind === "resample") {
-      const pcm = resample(request.pcm, request.from, request.to, request.fmax);
-      worker.postMessage({ id, kind: "done", value: pcm }, strip([pcm.buffer]));
+    if (request.kind === "decodeAudio") {
+      const decoded = await decodeAudioFallback(request.bytes, request.head);
+      worker.postMessage({ kind: "done", value: decoded }, [decoded.pcm.buffer]);
       return;
     }
-    if (request.kind === "encode") {
-      const spec = await encode(request.pcm, request.sr, request.enc, alive, report);
-      worker.postMessage(
-        { id, kind: "done", value: spec },
-        strip([spec.levels.buffer, spec.phaseCos?.buffer, spec.phaseSin?.buffer]),
-      );
+    await startKernel(kernelUrl);
+    if (request.kind === "convert") {
+      const { pcm, from, to, enc } = request;
+      const cutoff = cutoffOf(enc);
+      const ref = from === to && cutoff <= 0 ? pcm : resample(pcm, from, to, cutoff);
+      const spec = await encode(ref, to, enc, undefined, value => {
+        worker.postMessage({ kind: "progress", phase: "encode", value });
+      });
+      worker.postMessage({ kind: "progress", phase: "pack", value: 0 });
+      const image = await spectrumToPng(spec);
+      const outputRef = ref === pcm && request.reuseSource ? null : ref;
+      const transfer = specBuffers(spec);
+      if (outputRef) transfer.push(outputRef.buffer);
+      worker.postMessage({ kind: "done", value: { spec, ref: outputRef, image } }, transfer);
       return;
     }
     if (request.kind === "synthesise") {
-      const pcm = await synthesise(request.spec, alive, report, request.fine ? "fine" : "fast");
-      worker.postMessage({ id, kind: "done", value: pcm }, strip([pcm.buffer]));
-      return;
-    }
-    if (request.kind === "compare") {
-      worker.postMessage({ id, kind: "done", value: compare(request.ref, request.got) });
+      const pcm = await synthesise(request.spec, undefined, report, request.fine ? "fine" : "fast");
+      worker.postMessage({ kind: "done", value: pcm }, [pcm.buffer]);
       return;
     }
     if (request.kind === "readImage") {
       const decoded = await imageToSpectrum(request.file, request.name);
-      worker.postMessage({ id, kind: "done", value: decoded }, specBuffers(decoded.spec));
+      worker.postMessage({ kind: "done", value: decoded }, specBuffers(decoded.spec));
       return;
     }
-    if (request.kind === "audit") {
-      const rows = await audit(
-        request.ref,
-        request.spec,
-        request.png,
-        request.name,
-        alive,
-        report,
-        request.cached,
-      );
-      worker.postMessage({ id, kind: "done", value: rows });
-      return;
-    }
-    worker.postMessage({ id, kind: "done", value: await spectrumToPng(request.spec) });
+    const rows = await audit(request.ref, request.spec, request.png, request.name, undefined, report, request.cached);
+    worker.postMessage({ kind: "done", value: rows });
   } catch (error) {
-    if (error instanceof Aborted) worker.postMessage({ id, kind: "aborted" });
-    else
-      worker.postMessage({
-        id,
-        kind: "error",
-        message: error instanceof Error ? error.message : t("errPipeline"),
-      });
-  } finally {
-    cancelled.delete(id);
+    worker.postMessage({
+      kind: "error",
+      message: error instanceof Error ? error.message : t("errPipeline"),
+    });
   }
 }
 
-worker.onmessage = (event: MessageEvent<ToWorker>) => {
-  const request = event.data;
-  if ("ids" in request) {
-    for (const id of request.ids) cancelled.add(id);
-    return;
-  }
-  queue = queue.then(() => run(request));
+worker.onmessage = event => {
+  void run(event.data);
 };

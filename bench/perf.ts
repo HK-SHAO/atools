@@ -62,15 +62,17 @@ for (const to of [8000, 16000, 48000]) {
   if (ratio < 3) failures.push(`→${to}: the phase table is only ${ratio.toFixed(1)}× faster; the cache did not take effect or was bypassed again`);
 }
 
-console.log("\ncombinations with the most distinct phases (where the phase table degrades most)");
+console.log("\nlarge phase counts, including coprime rates");
 console.log("  pair             samples       table         plain    ratio");
 for (const [from, to] of [
   [11025, 16000],
   [11025, 32000],
   [22050, 32000],
   [11025, 8000],
-] as [number, number][]) {
-  const src = signal(from * SECS, from);
+  [44101, 47999],
+  [95999, 8009],
+] as const) {
+  const src = signal(from * Math.min(SECS, 12), from);
   const table = ms(() => resample(src, from, to));
   const plain = ms(() => naive(src, from, to));
   const ratio = plain / table;
@@ -81,8 +83,8 @@ for (const [from, to] of [
       `${plain.toFixed(1)} ms`.padStart(14) +
       `${ratio.toFixed(2)}×`.padStart(9),
   );
-  if (ratio < 1.05)
-    failures.push(`${from}→${to}: the phase table is ${ratio.toFixed(2)}×, slower than per-sample computation once the phase count passes the budget`);
+  if (ratio < 3)
+    failures.push(`${from}→${to}: the phase table is only ${ratio.toFixed(2)}× faster under the phase budget`);
 }
 
 void sink;

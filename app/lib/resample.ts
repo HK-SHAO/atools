@@ -1,140 +1,120 @@
 import type { Samples } from "./arrays";
 
-const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
-
 export const resampledLength = (n: number, from: number, to: number): number =>
   Math.max(1, Math.round((n * to) / from));
 
-const MEMO_BYTES = 4 << 20;
+const PHASE_TABLE_BYTES = 4 << 20;
 
-function kernel(d: number, fc: number): number {
-  if (d === 0) return 2 * fc;
-  return Math.sin(2 * Math.PI * fc * d) / (Math.PI * d);
+function gcd(a: number, b: number): number {
+  while (b) {
+    const remainder = a % b;
+    a = b;
+    b = remainder;
+  }
+  return a;
+}
+
+function sinc(d: number, cutoff: number): number {
+  return d === 0 ? 2 * cutoff : Math.sin(2 * Math.PI * cutoff * d) / (Math.PI * d);
 }
 
 export function resample(x: Samples, from: number, to: number, cutoffHz = 0): Samples {
-  if (x.length === 0 || (from === to && cutoffHz <= 0)) return x.slice() as Samples;
+  if (x.length === 0 || (from === to && cutoffHz <= 0)) return x.slice();
+  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 1 || to < 1)
+    throw new RangeError("Sample rates must be positive integers");
 
-  const ratio = from / to;
   const out = new Float32Array(resampledLength(x.length, from, to));
+  const nyquist = 0.5 * Math.min(1, to / from);
+  const cutoff = Math.min(nyquist, cutoffHz > 0 ? cutoffHz / from : nyquist) * 0.92;
+  const half = Math.min(64, Math.max(3, Math.round(2 / Math.max(cutoff, 1e-5))));
+  const width = half * 2;
+  const period = to / gcd(from, to);
+  const capacity = Math.min(1 << 14, Math.floor(PHASE_TABLE_BYTES / (8 * (width + 1))));
+  const exactRows = Math.min(period, out.length);
+  const rows = Math.min(exactRows, capacity);
+  const table = new Float64Array(rows * width);
+  const sums = new Float64Array(rows);
 
-  const nyq = 0.5 * Math.min(1, to / from);
-  const limit = cutoffHz > 0 ? Math.min(nyq, cutoffHz / from) : nyq;
-  const fc = limit * 0.92;
-  const half = clamp(Math.round(2 / Math.max(fc, 1e-5)), 3, 64);
-  const spread = half + 0.5;
-
-  const taps = new Map<number, Float64Array>();
-  const cap = Math.max(64, Math.min(1 << 14, Math.floor(MEMO_BYTES / (2 * half * 8))));
-  let memo = true;
-
-  for (let j = 0; j < out.length; j++) {
-    const center = j * ratio;
-    const i0 = Math.floor(center);
-    const frac = center - i0;
-
-    let w: Float64Array | undefined;
-    if (memo) {
-      w = taps.get(frac);
-      if (w === undefined) {
-        if (taps.size < cap) {
-          const made = new Float64Array(2 * half);
-          for (let m = 1 - half; m <= half; m++) {
-            const d = m - frac;
-            const t = d / spread;
-            made[m + half - 1] =
-              kernel(d, fc) *
-              (0.42 + 0.5 * Math.cos(Math.PI * t) + 0.08 * Math.cos(2 * Math.PI * t));
-          }
-          taps.set(frac, made);
-          w = made;
-        } else {
-          memo = false;
-          taps.clear();
-        }
-      }
+  function populate(row: number, offset: number, fraction: number): number {
+    let sum = 0;
+    for (let i = 0; i < width; i++) {
+      const d = i + 1 - half - fraction;
+      const angle = Math.PI * (d / (half + 0.5));
+      const tap = sinc(d, cutoff) * (0.42 + 0.5 * Math.cos(angle) + 0.08 * Math.cos(2 * angle));
+      table[offset + i] = tap;
+      sum += tap;
     }
-
-    let acc = 0;
-    let wsum = 0;
-    if (w !== undefined) {
-      for (let m = 1 - half; m <= half; m++) {
-        const i = i0 + m;
-        if (i >= 0 && i < x.length) {
-          const tap = w[m + half - 1]!;
-          acc += x[i]! * tap;
-          wsum += tap;
-        }
-      }
-    } else {
-      for (let m = 1 - half; m <= half; m++) {
-        const d = m - frac;
-        const t = d / spread;
-        const tap =
-          kernel(d, fc) * (0.42 + 0.5 * Math.cos(Math.PI * t) + 0.08 * Math.cos(2 * Math.PI * t));
-        const i = i0 + m;
-        if (i >= 0 && i < x.length) {
-          acc += x[i]! * tap;
-          wsum += tap;
-        }
-      }
-    }
-    out[j] = wsum !== 0 ? acc / wsum : 0;
+    return (sums[row] = sum);
   }
 
-  return out as Samples;
+  if (exactRows <= capacity) {
+    for (let j = 0; j < out.length; j++) {
+      const position = j * from;
+      const center = Math.floor(position / to);
+      const first = center + 1 - half;
+      const row = j % period;
+      const offset = row * width;
+      let sum = sums[row] || populate(row, offset, (position - center * to) / to);
+      let acc = 0;
+      if (first >= 0 && first + width <= x.length) {
+        for (let i = 0; i < width; i++) acc += x[first + i]! * table[offset + i]!;
+      } else {
+        sum = 0;
+        for (let i = Math.max(0, -first), end = Math.min(width, x.length - first); i < end; i++) {
+          const tap = table[offset + i]!;
+          acc += x[first + i]! * tap;
+          sum += tap;
+        }
+      }
+      out[j] = sum !== 0 ? acc / sum : 0;
+    }
+    return out;
+  }
+
+  const divisions = rows - 3;
+  for (let j = 0; j < out.length; j++) {
+    const position = j * from;
+    const center = Math.floor(position / to);
+    const first = center + 1 - half;
+    const phase = (position - center * to) * divisions / to;
+    const node = Math.round(phase);
+    const t = phase - node;
+    const leftWeight = 0.5 * t * (t - 1);
+    const middleWeight = 1 - t * t;
+    const rightWeight = 0.5 * t * (t + 1);
+    const left = node * width;
+    const middle = left + width;
+    const right = middle + width;
+    const leftSum = sums[node] || populate(node, left, (node - 1) / divisions);
+    const middleSum = sums[node + 1] || populate(node + 1, middle, node / divisions);
+    const rightSum = sums[node + 2] || populate(node + 2, right, (node + 1) / divisions);
+    let sum = leftWeight * leftSum + middleWeight * middleSum + rightWeight * rightSum;
+    let acc = 0;
+    if (first >= 0 && first + width <= x.length) {
+      for (let i = 0; i < width; i++)
+        acc += x[first + i]! * (leftWeight * table[left + i]! + middleWeight * table[middle + i]! + rightWeight * table[right + i]!);
+    } else {
+      sum = 0;
+      for (let i = Math.max(0, -first), end = Math.min(width, x.length - first); i < end; i++) {
+        const tap = leftWeight * table[left + i]! + middleWeight * table[middle + i]! + rightWeight * table[right + i]!;
+        acc += x[first + i]! * tap;
+        sum += tap;
+      }
+    }
+    out[j] = sum !== 0 ? acc / sum : 0;
+  }
+
+  return out;
+}
+
+export function sampleRange(count: number, sr: number, start: number, end: number): [number, number] {
+  const a = start >= count / sr ? count : Math.max(0, Math.floor(start * sr));
+  const b = end > 0 ? (end <= start ? a : Math.min(count, Math.ceil(end * sr))) : count;
+  return [a, b];
 }
 
 export function slice(pcm: Samples, sr: number, start: number, end: number): Samples {
-  const a = Math.max(0, Math.min(pcm.length - 1, Math.floor(start * sr)));
-  const b = end > 0 ? Math.min(pcm.length, Math.ceil(end * sr)) : pcm.length;
+  const [a, b] = sampleRange(pcm.length, sr, start, end);
   if (a === 0 && b === pcm.length) return pcm;
-  return pcm.slice(a, Math.max(a, b)) as Samples;
-}
-
-export function silenceBounds(pcm: Samples, sr: number): { start: number; end: number } {
-  const step = Math.max(1, Math.round(sr * 0.02));
-
-  const total = Math.floor(pcm.length / step);
-  if (total === 0) return { start: 0, end: 0 };
-
-  let peak = 0;
-  for (let i = 0; i < pcm.length; i++) {
-    const v = Math.abs(pcm[i]!);
-    if (v > peak) peak = v;
-  }
-  const gate = Math.max(peak * 0.02, 1e-5);
-
-  const rms = new Float64Array(total);
-  for (let w = 0; w < total; w++) {
-    let sum = 0;
-    const from = w * step;
-    for (let i = from; i < from + step && i < pcm.length; i++) sum += pcm[i]! * pcm[i]!;
-    rms[w] = Math.sqrt(sum / step);
-  }
-
-  let first = -1;
-  let last = -1;
-  for (let w = 0; w < total; w++) {
-    if (rms[w]! > gate) {
-      if (first < 0) first = w;
-      last = w;
-    }
-  }
-  if (first < 0) return { start: 0, end: 0 };
-
-  const pad = 0.03;
-  const start = Math.max(0, (first * step) / sr - pad);
-  const end = Math.min(pcm.length / sr, ((last + 1) * step) / sr + pad);
-  return { start, end };
-}
-
-export function trimRange(pcm: Samples, sr: number): { start: number; end: number } | null {
-  const bounds = silenceBounds(pcm, sr);
-  const total = pcm.length / sr;
-  if (total <= 0 || bounds.end <= bounds.start) return null;
-  const start = Math.round(bounds.start * 100) / 100;
-  const end = Math.round(bounds.end * 100) / 100;
-  if ((end - start) / total > 0.99) return null;
-  return { start, end };
+  return pcm.slice(a, b) as Samples;
 }

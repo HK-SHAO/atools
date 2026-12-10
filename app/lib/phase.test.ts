@@ -1,16 +1,18 @@
-import { beforeAll, describe, expect, test } from "bun:test";
-import { compileWasm } from "../../scripts/moon";
+import { beforeAll, describe, expect, test } from "vite-plus/test";
+import { readWasm } from "../../scripts/moon";
 import type { Samples } from "./arrays";
 import { attachKernel, loadDsp, mustKernel } from "./dsp";
-import { phaseFromMagnitude } from "./phase";
+import { compare } from "./metric";
+import { seedWithAnchor } from "./phase";
 import { resample } from "./resample";
-import { hannOf, Frames } from "./stft";
+import { synthesise, type Spectrum } from "./spectrum";
+import { hannOf, Frames, overlapGain } from "./stft";
 
 const TWO_PI = Math.PI * 2;
 const wrap = (a: number): number => Math.atan2(Math.sin(a), Math.cos(a));
 
 beforeAll(async () => {
-  attachKernel(await loadDsp(compileWasm()));
+  attachKernel(await loadDsp(readWasm()));
 });
 
 function chirp(n: number, sr: number, from: number, to: number): Float64Array {
@@ -47,47 +49,49 @@ function stft(x: Float64Array, win: number, hop: number) {
 }
 
 describe("binding the initial phase", () => {
-  test("magnitude in, phase out: frames×bins finite angles come back", () => {
-    const frames = 24;
-    const bins = 129;
-    const win = 256;
-    const hop = 64;
-    const mag = new Float64Array(frames * bins);
-    for (let i = 0; i < mag.length; i++) mag[i] = 1e-3 * (1 + (i % 7));
-    const before = mag.slice();
-    const out = phaseFromMagnitude(mag, frames, bins, win, hop);
+  test("phase anchors blend through the angular seam and ignore untrusted cells", () => {
+    const nearPi = Math.PI - 0.2;
+    const phase = Float64Array.of(nearPi, 0.3, 0.6);
+    seedWithAnchor(phase, {
+      cos: Uint8Array.of(3, 0, 128),
+      sin: Uint8Array.of(102, 0, 128),
+      w: Uint8Array.of(255, 0, 255),
+    });
+    expect(wrap(phase[0]! + Math.PI)).toBeGreaterThan(0);
+    expect(wrap(phase[0]! + Math.PI)).toBeLessThan(0.2);
+    expect(phase[1]).toBe(0.3);
+    expect(phase[2]).toBe(0.6);
+  });
 
-    expect(out.length).toBe(frames * bins);
-    let worst = 0;
-    for (let i = 0; i < out.length; i++) {
-      expect(Number.isFinite(out[i]!)).toBe(true);
-      worst = Math.max(worst, Math.abs(out[i]!));
+  test("fast reconstruction uses trustworthy portions of a damaged phase band", async () => {
+    const sr = 8000;
+    const win = 512;
+    const hop = 128;
+    const original = chirp(sr, sr, 220, 1700);
+    const reference = Float32Array.from(original);
+    const { mag, ph, frames, bins } = stft(original, win, hop);
+    const levels = Uint8Array.from(mag, m =>
+      Math.min(255, Math.max(0, Math.round((120 + 20 * Math.log10(m / (win / 4))) * 255 / 120))),
+    );
+    const phaseCos = new Uint8Array(ph.length);
+    const phaseSin = new Uint8Array(ph.length);
+    const phaseW = new Uint8Array(ph.length);
+    for (let i = 0; i < ph.length; i++) {
+      const valid = i % 7 !== 0;
+      const phase = ph[i]! + (valid ? 0.15 * Math.sin(i) : Math.PI * Math.cos(i));
+      phaseCos[i] = Math.round((1 + Math.cos(phase)) * 127.5);
+      phaseSin[i] = Math.round((1 + Math.sin(phase)) * 127.5);
+      phaseW[i] = valid ? 192 : 0;
     }
-    expect(worst).toBeLessThanOrEqual(Math.PI);
-    expect(worst).toBeGreaterThan(0.5);
-    expect(mag.some((v, i) => v !== before[i]!)).toBe(false);
-  });
-
-  test("two calls on the same input are bit for bit identical (both sides are copied, so views cannot alias)", () => {
-    const sr = 16000;
-    const { mag, frames, bins } = stft(chirp(sr, sr, 300, 4000), 256, 64);
-    const a = phaseFromMagnitude(mag, frames, bins, 256, 64);
-    const b = phaseFromMagnitude(mag, frames, bins, 256, 64);
-    expect(a.findIndex((v, i) => v !== b[i]!)).toBe(-1);
-  });
-
-  test("degenerate input yields zero phase instead of throwing (the kernel rejects these parameters at open)", () => {
-    const shallow = new Float64Array(4 * 5);
-    expect(phaseFromMagnitude(shallow, 1, 5, 256, 64).every(v => v === 0)).toBe(true);
-    expect(phaseFromMagnitude(shallow, 4, 1, 256, 64).every(v => v === 0)).toBe(true);
-    expect(phaseFromMagnitude(shallow, 4, 5, 256, 0).every(v => v === 0)).toBe(true);
-    expect(phaseFromMagnitude(new Float64Array(6), 4, 5, 256, 64).every(v => v === 0)).toBe(true);
-  });
-
-  test("an energy-free spectrum runs the whole path and leaves zero phase", () => {
-    const out = phaseFromMagnitude(new Float64Array(8 * 9), 8, 9, 256, 64);
-    expect(out.length).toBe(72);
-    expect(out.every(v => v === 0)).toBe(true);
+    const spec: Spectrum = {
+      meta: { sr, win, hop, frames, bins, samples: reference.length, bits: 0, ref: 0, exact: true },
+      levels,
+      phaseCos: null,
+      phaseSin: null,
+    };
+    const without = await synthesise(spec);
+    const anchored = await synthesise({ ...spec, phaseCos, phaseSin, phaseW, phaseWeak: true });
+    expect(compare(reference, anchored).snr).toBeGreaterThan(compare(reference, without).snr + 2);
   });
 });
 
@@ -133,6 +137,30 @@ describe("resample", () => {
 });
 
 describe("stft adapter layer", () => {
+  test("normalizes ends and the interior for short and irregular overlaps", () => {
+    const win = 256;
+    const hann = hannOf(mustKernel(), win);
+    for (const [hop, frames, samples] of [
+      [64, 1, 3], [64, 15, 900], [73, 3, 180], [73, 28, 2047], [1, 5, 8], [256, 5, 980],
+    ] as const) {
+      const padded = samples + win;
+      const cover = new Float64Array(padded);
+      for (let frame = 0; frame < frames; frame++) {
+        const start = frame * hop;
+        for (let i = 0; i < Math.min(win, padded - start); i++)
+          cover[start + i] = cover[start + i]! + hann[i]! ** 2;
+      }
+      const floor = Math.max(...cover) * 0.05;
+      const gain = overlapGain(win, hop, frames, padded);
+      let difference = 0;
+      for (let i = 0; i < padded; i++) {
+        const expected = cover[i]! > floor ? 1 / cover[i]! : 0;
+        difference = Math.max(difference, Math.abs(gain(i) - expected));
+      }
+      expect(difference).toBeLessThan(1e-11);
+    }
+  });
+
   test("the window function comes from the kernel tables and is the same one", () => {
     const w = hannOf(mustKernel(), 256);
     expect(w.length).toBe(256);
@@ -146,6 +174,23 @@ describe("stft adapter layer", () => {
     core.close();
     expect(() => core.data()).toThrow(/returned to the kernel/);
     core.close();
+  });
+
+  test("FFT work views are reused and refreshed when Wasm memory grows", () => {
+    const core = new Frames(256);
+    try {
+      const before = core.data();
+      before.re[0] = 0.25;
+      expect(core.data()).toBe(before);
+      mustKernel().kernel.memory.grow(1);
+      const after = core.data();
+      expect(after.re.buffer).not.toBe(before.re.buffer);
+      expect(after.re[0]).toBe(0.25);
+      core.analyse(Float32Array.of(1), -128);
+      expect(after.re[0]).toBe(1);
+    } finally {
+      core.close();
+    }
   });
 
   test("a full slot pool reports itself (the pool is 6, so a missed return cannot become a slow path)", () => {

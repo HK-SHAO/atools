@@ -1,7 +1,6 @@
-import { CREDIT_AUTHOR, CREDIT_NAME } from "./credit";
+import { useRef } from "react";
 import { t } from "./lib/i18n";
 import { About } from "./ui/About";
-import { Dropzone } from "./ui/Dropzone";
 import { StatusNote } from "./ui/StatusNote";
 import { useDragDrop } from "./ui/useDragDrop";
 import { useStudio } from "./ui/useStudio";
@@ -10,63 +9,69 @@ import { Workbench } from "./ui/Workbench";
 export function App() {
   const studio = useStudio();
   const { dragging, handlers } = useDragDrop(studio.open);
-  const { source, job } = studio;
-  const live = source !== null && job !== null;
+  const { project, stage, hint, error } = studio;
+  const picker = useRef<HTMLInputElement>(null);
+  const openButton = useRef<HTMLButtonElement>(null);
 
   return (
-    <div className="app" {...handlers}>
+    <div className="app" data-dragging={dragging || undefined} {...handlers}>
       <div className="shell">
         <header className="head">
-          <h1>{t("brand")}</h1>
-          <p>{t("tagline")}</p>
-          <About />
+          <h1 className="brand">{t("brand")}</h1>
+          <div className="toolbar">
+            <About />
+            <button type="button" className="act primary" ref={openButton} onClick={() => picker.current?.click()}>
+              {t("pickFile")}
+            </button>
+            <input
+              ref={picker}
+              type="file"
+              accept="audio/*,image/png,image/jpeg,image/webp,.amr,.ogg,.opus,.flac,.aac,.jpe"
+              hidden
+              onChange={event => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = "";
+                if (file) void studio.open(file);
+              }}
+            />
+          </div>
         </header>
 
-        {source && job ? (
-          <Workbench
-            spec={job.spec}
-            ref={job.ref}
-            audio={job.audio}
-            audioFine={job.audioFine}
-            png={job.png}
-            name={source.name}
-            srcSr={source.sr}
-            srcDuration={source.pcm.length / source.sr}
-            mode={studio.mode}
-            enc={studio.enc}
-            onEnc={studio.setEnc}
-            onRefine={studio.refine}
-            onListen={studio.listen}
-            stage={studio.stage}
-            hint={studio.hint}
-            error={studio.error}
-          />
-        ) : (
-          <Dropzone onFile={studio.open} dragging={dragging} />
-        )}
+        <main>
+          <StatusNote stage={stage} error={error} name={project?.source.name} onCancel={() => {
+            studio.cancel();
+            openButton.current?.focus();
+          }} />
 
-        {!live && <StatusNote stage={studio.stage} hint={studio.hint} error={studio.error} />}
-
-        <footer className="foot">
-          {source ? (
-            <button type="button" className="act" onClick={studio.clear}>
-              {t("clear")}
-            </button>
+          {project ? (
+            <Workbench
+              project={project}
+              onEnc={studio.setEnc}
+              restore={studio.restore}
+              stage={stage}
+              hint={hint}
+              onClear={() => {
+                studio.clear();
+                openButton.current?.focus();
+              }}
+            />
           ) : (
-            <button type="button" className="act" onClick={studio.demo}>
-              {t("demo")}
-            </button>
+            <section className="welcome card" aria-labelledby="welcome-title">
+              <h2 id="welcome-title">{t("dropLead")}</h2>
+              <p>{t("dropPrivacy")}</p>
+              {!stage && (
+                <button type="button" className="act" onClick={() => {
+                  openButton.current?.focus();
+                  void studio.demo();
+                }}>
+                  {t("demo")}
+                </button>
+              )}
+            </section>
           )}
-          <span className="credit">
-            {t("credit", { name: CREDIT_NAME })}{" "}
-            <a href={CREDIT_AUTHOR.url} target="_blank" rel="noreferrer">
-              {CREDIT_AUTHOR.name}
-            </a>
-          </span>
-        </footer>
+        </main>
+
       </div>
     </div>
   );
 }
-
-export default App;

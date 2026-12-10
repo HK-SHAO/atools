@@ -1,0 +1,473 @@
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { expect, type Page } from "@playwright/test";
+import { L, openDemo, test, timeline } from "./browser.ts";
+
+const fixture = (name: string) => resolve(import.meta.dirname, "../fixtures", name);
+const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+const picker = (page: Page) => page.locator('input[type="file"]');
+const tone = (name: string, bytes: Buffer) => ({ name, mimeType: "audio/wav", buffer: bytes });
+const webp = Buffer.from(
+  "UklGRlYAAABXRUJQVlA4IEoAAACQAwCdASogABAAPp1AnEi8o6MhMAgDkBOJaACdMoR4GD6cU2lAAP7pD+MYryi1FfxZAX/4K5D/4GNRfHETI7BlzXqEPL64TgAAAA==",
+  "base64",
+);
+
+async function dropImage(page: Page, png: Buffer, name: string, lossy = false): Promise<void> {
+  await page.locator(".app").evaluate(async (app, { base64, name, lossy }) => {
+    let blob = new Blob([Uint8Array.from(atob(base64), byte => byte.charCodeAt(0))], { type: "image/png" });
+    if (lossy) {
+      const bitmap = await createImageBitmap(blob);
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(bitmap.width * 0.7);
+      canvas.height = Math.round(bitmap.height * 0.7);
+      canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      bitmap.close();
+      blob = await new Promise<Blob>((done, reject) => canvas.toBlob(
+        next => next ? done(next) : reject(new Error("JPEG encoding failed")), "image/jpeg", 0.08,
+      ));
+    }
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File([blob], name, { type: blob.type }));
+    app.dispatchEvent(new DragEvent("drop", { dataTransfer, bubbles: true, cancelable: true }));
+  }, { base64: png.toString("base64"), name, lossy });
+}
+
+async function download(page: Page, name: string) {
+  const ready = page.waitForEvent("download");
+  await button(page, name).click();
+  const file = await ready;
+  return { bytes: await readFile(await file.path()), name: file.suggestedFilename() };
+}
+
+async function preservePhase(page: Page) {
+  await page.getByRole("radio", { name: L.exact }).press("Space");
+  await button(page, L.apply).click();
+  await expect(page.locator(".facts")).toContainText(L.storeExact);
+}
+
+async function downloadAudio(page: Page) {
+  const prepare = button(page, L.prepareAudio);
+  if (await prepare.isVisible()) await prepare.click();
+  return download(page, L.saveAudio);
+}
+
+test("verifies Compact and Exact output and rebuilds phase", async ({ page, site }) => {
+  await page.addInitScript(() => {
+    const audit = { held: false, cancelled: false };
+    const paused = new WeakSet<Worker>();
+    Reflect.set(window, "firstAudit", audit);
+    Worker.prototype.postMessage = new Proxy(Worker.prototype.postMessage, {
+      apply(post, worker: Worker, args) {
+        if (!audit.held && args[0]?.kind === "audit") {
+          audit.held = true;
+          paused.add(worker);
+          return;
+        }
+        Reflect.apply(post, worker, args);
+      },
+    });
+    const terminate = Worker.prototype.terminate;
+    Worker.prototype.terminate = function () {
+      if (paused.has(this)) audit.cancelled = true;
+      terminate.call(this);
+    };
+  });
+  await openDemo(page, site.url);
+  const facts = page.locator(".facts");
+  const quality = page.locator("details.quality > summary");
+  const verify = button(page, L.verify);
+  const rebuild = button(page, L.rebuildPhase);
+
+  await expect(facts).toContainText(L.storeCompact);
+  await quality.click();
+  await verify.click();
+  await expect(button(page, L.cancel)).toBeVisible();
+  await quality.click();
+  await expect.poll(() => page.evaluate(() => Reflect.get(window, "firstAudit")))
+    .toEqual({ held: true, cancelled: true });
+  await quality.click();
+  await verify.click();
+  await expect(page.getByText(L.lossLsd, { exact: true })).toBeVisible();
+  await expect(page.getByText(L.caseLossy, { exact: true })).toBeVisible();
+  await expect(page.getByText(L.caseHalf, { exact: true })).toBeVisible();
+  await rebuild.click();
+  await expect(button(page, L.saveAudio)).toBeEnabled();
+
+  await preservePhase(page);
+  await verify.click();
+  await expect(page.getByText(L.selfCheck, { exact: true })).toBeVisible();
+});
+
+test("downloads Exact PNG and WAV and converts PNG, JPEG, and WebP", async ({ page, site }) => {
+  const errors: string[] = [];
+  page.on("pageerror", err => errors.push(err.message));
+  await openDemo(page, site.url);
+  await preservePhase(page);
+
+  const png = await download(page, L.saveImage);
+  expect(png.name).toMatch(/\.png$/);
+  expect([...png.bytes.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+  expect(png.bytes[24]).toBe(16);
+  await dropImage(page, png.bytes, png.name);
+  await expect(page.getByText(L.readExact, { exact: true })).toBeVisible();
+  await expect(button(page, L.saveImage)).toBeHidden();
+  await expect(button(page, L.verify)).toBeHidden();
+  await expect(page.getByRole("radio", { name: L.exact })).toBeHidden();
+  const audio = await downloadAudio(page);
+  expect(audio.name).toBe(png.name.replace(/\.png$/i, ".wav"));
+  expect(audio.bytes.toString("ascii", 0, 4)).toBe("RIFF");
+  expect(audio.bytes.toString("ascii", 8, 12)).toBe("WAVE");
+  expect(audio.bytes.readUInt16LE(34)).toBe(24);
+  const samples = await page.evaluate(async body => {
+    const bytes = Uint8Array.from(atob(body), character => character.charCodeAt(0));
+    const rate = new DataView(bytes.buffer).getUint32(24, true);
+    return (await new OfflineAudioContext(1, 1, rate).decodeAudioData(bytes.buffer)).length;
+  }, audio.bytes.toString("base64"));
+  expect(samples).toBe(audio.bytes.readUInt32LE(40) / 3);
+
+  const jpeg = png.name.replace(/\.png$/, ".jpg");
+  await dropImage(page, png.bytes, jpeg, true);
+  await expect(page.getByText(jpeg, { exact: true })).toBeVisible();
+  await expect(button(page, L.prepareAudio)).toBeEnabled();
+
+  await picker(page).setInputFiles({ name: "gradient.webp", mimeType: "image/webp", buffer: webp });
+  await expect(page.getByRole("heading", { name: "gradient.webp" })).toBeVisible();
+  await expect(button(page, L.prepareAudio)).toBeEnabled();
+  const gradient = await downloadAudio(page);
+  expect(gradient.name).toBe("gradient.wav");
+  expect(gradient.bytes.toString("ascii", 8, 12)).toBe("WAVE");
+  expect(errors).toEqual([]);
+});
+
+test("advanced settings animate in both directions and exclude closed controls from focus", async ({ page, site }) => {
+  await openDemo(page, site.url);
+  const details = page.locator("details.more");
+  const summary = details.locator("summary");
+  const rate = page.getByRole("combobox", { name: L.sampleRate });
+  await expect(rate).toBeHidden();
+  const geometry = await details.evaluate(async (el: HTMLDetailsElement) => {
+    el.style.setProperty("--motion-panel", "400ms");
+    const height = () => el.getBoundingClientRect().height;
+    const sample = async (milliseconds: number) => {
+      const end = performance.now() + milliseconds;
+      const values: number[] = [];
+      do {
+        await new Promise<void>(done => requestAnimationFrame(() => done()));
+        values.push(height());
+      } while (performance.now() < end);
+      return values;
+    };
+
+    const closed = height();
+    el.open = true;
+    const opening = await sample(440);
+    const open = height();
+    el.open = false;
+    const closing = await sample(150);
+    const beforeReverse = height();
+    el.open = true;
+    const afterReverse = height();
+    await sample(430);
+    return { closed, opening, open, closing, beforeReverse, afterReverse, reopened: height() };
+  });
+  const midway = (height: number) => height > geometry.closed + 10 && height < geometry.open - 10;
+  expect(geometry.opening.some(midway)).toBe(true);
+  expect(geometry.closing.some(midway)).toBe(true);
+  expect(midway(geometry.beforeReverse)).toBe(true);
+  expect(Math.abs(geometry.afterReverse - geometry.beforeReverse) / (geometry.open - geometry.closed)).toBeLessThan(0.04);
+  expect(geometry.reopened).toBeCloseTo(geometry.open, 0);
+
+  await summary.press("Space");
+  await expect(rate).toBeHidden();
+  await expect(details.locator(".fold-body")).toHaveAttribute("inert", "");
+  await expect(summary).toBeFocused();
+});
+
+test("reduced motion opens settings instantly and an invalid trim restores focus", async ({ page, site }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openDemo(page, site.url);
+  const details = page.locator("details.more");
+  const summary = details.locator("summary");
+  const input = page.getByRole("spinbutton", { name: L.rangeFromAria });
+  await summary.press("Space");
+  await expect(input).toBeVisible();
+  const timing = await details.evaluate(el => getComputedStyle(el, "::details-content").transitionDuration);
+  expect(timing.split(", ").every(value => value === "0s")).toBe(true);
+  await input.fill("9999");
+  await summary.press("Space");
+  await expect(input).toBeHidden();
+
+  await button(page, L.apply).click();
+  await expect(page.getByText(L.errRange, { exact: true })).toBeVisible();
+  await expect(input).toBeFocused();
+  await input.fill("0");
+  await expect(page.getByText(L.errRange, { exact: true })).toBeHidden();
+});
+
+test("reuses the PNG download URL without invalidating an activated download on clear", async ({ page, site }) => {
+  await page.addInitScript(() => {
+    const create = URL.createObjectURL.bind(URL);
+    let images = 0;
+    Reflect.set(window, "pngUrls", () => images);
+    URL.createObjectURL = value => {
+      if (value instanceof Blob && value.type === "image/png") images++;
+      return create(value);
+    };
+  });
+  await page.goto(site.url);
+  await picker(page).setInputFiles(fixture("tone.wav"));
+  await expect(timeline(page)).toBeVisible();
+  const first = await download(page, L.saveImage);
+  const ready = page.waitForEvent("download");
+  await button(page, L.saveImage).click();
+  await button(page, L.clear).click();
+  const second = await ready;
+  expect(await readFile(await second.path())).toEqual(first.bytes);
+  expect(await page.evaluate(() => (Reflect.get(window, "pngUrls") as () => number)())).toBe(1);
+});
+
+test("keeps keyboard focus and preserves the current work when a replacement fails", async ({ page, site }) => {
+  await page.goto(site.url);
+  await expect(page.getByRole("main")).toHaveCount(1);
+  const about = button(page, L.about);
+  const dialog = page.getByRole("dialog");
+  await about.press("Enter");
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(about).toBeFocused();
+
+  const open = button(page, L.pickFile);
+  const first = page.waitForEvent("filechooser");
+  await open.press("Enter");
+  await (await first).setFiles(fixture("tone.wav"));
+  await expect(page.getByText("tone.wav", { exact: true })).toBeVisible();
+  await expect(open).toBeFocused();
+
+  const replacement = page.waitForEvent("filechooser");
+  await open.press("Enter");
+  await (await replacement).setFiles({
+    name: "unreadable.wav", mimeType: "audio/wav", buffer: Buffer.from("Not a wave file"),
+  });
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByText("tone.wav", { exact: true })).toBeVisible();
+  await expect(open).toBeFocused();
+  expect((await download(page, L.saveImage)).name).toMatch(/^tone/);
+
+  await button(page, L.clear).press("Enter");
+  await expect(timeline(page)).toBeHidden();
+  await expect(open).toBeFocused();
+});
+
+test("applies a settings draft explicitly and can discard it", async ({ page, site }) => {
+  await openDemo(page, site.url);
+  const facts = page.locator(".facts");
+  const exact = page.getByRole("radio", { name: L.exact });
+  const apply = button(page, L.apply);
+  const undo = button(page, L.discardChanges);
+  await expect(facts).toContainText(L.storeCompact);
+  await page.locator("details.more > summary").click();
+  const sampleRate = page.getByRole("combobox", { name: L.sampleRate, exact: true });
+  await sampleRate.selectOption("8000");
+  await exact.press("Space");
+  await expect(facts).toContainText(L.storeCompact);
+  await expect(apply).toBeEnabled();
+
+  const start = page.getByRole("spinbutton", { name: L.rangeFromAria });
+  const end = page.getByRole("spinbutton", { name: L.rangeToAria });
+  await start.fill("3");
+  await end.fill("1");
+  await apply.click();
+  await expect(start).toHaveAttribute("aria-invalid", "true");
+  await expect(page.getByRole("alert")).toHaveText(L.errRange);
+  await expect(facts).toContainText(L.storeCompact);
+
+  await undo.click();
+  await expect(page.getByRole("radio", { name: L.compact })).toBeChecked();
+  await expect(sampleRate).toHaveValue("0");
+  await expect(page.getByRole("alert")).toBeHidden();
+  await preservePhase(page);
+});
+
+test("loads AMR through the Wasm decoder under the deployment policy", async ({ page, site }) => {
+  await page.goto(site.url);
+  await picker(page).setInputFiles(fixture("speech-nb.amr"));
+  await expect(timeline(page)).toBeVisible();
+  await expect(page.getByRole("button", { name: L.saveImage })).toBeEnabled();
+});
+
+for (const name of ["tone.aac", "aac-lc.m4a", "he-aac.m4a", "alac.m4a"]) {
+  test(`loads ${name} when the browser provides its decoder`, async ({ page, site }) => {
+    await page.goto(site.url);
+    const file = fixture(name);
+    const native = await page.evaluate(async bytes => {
+      const context = new OfflineAudioContext(1, 1, 44100);
+      return context.decodeAudioData(Uint8Array.from(bytes).buffer).then(audio => audio.length > 0, () => false);
+    }, Array.from(await readFile(file)));
+    test.skip(!native, "Native Web Audio decoder unavailable on this host");
+    await picker(page).setInputFiles(file);
+    await expect(timeline(page)).toBeVisible();
+  });
+}
+
+test("ignores a late demo fetch after cancellation and file replacement", async ({ page, site }) => {
+  await page.addInitScript(() => {
+    const fetch = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      if (typeof input !== "string" || !input.endsWith(".ogg")) return fetch(input, options);
+      const response = await fetch(input);
+      await new Promise<void>(done => {
+        Reflect.set(window, "releaseDemo", done);
+      });
+      return response;
+    };
+  });
+  await page.goto(site.url);
+  const demo = page.getByRole("button", { name: L.demo });
+  await demo.click();
+  await page.waitForFunction(() => typeof Reflect.get(window, "releaseDemo") === "function");
+  await button(page, L.cancel).click();
+  await expect(demo).toBeVisible();
+  await picker(page).setInputFiles(fixture("tone.wav"));
+  await expect(timeline(page)).toBeVisible();
+  await page.evaluate(() => {
+    const done = Reflect.get(window, "releaseDemo") as () => void;
+    done();
+  });
+  const png = await download(page, L.saveImage);
+  expect(png.name).toMatch(/^tone/);
+});
+
+function watchNativeDecode({ holdAt, reject }: { holdAt: number; reject: boolean }) {
+  const state = { started: 0, active: 0, peak: 0, waiting: false };
+  Reflect.set(window, "decodeStats", state);
+  const Context = window.OfflineAudioContext;
+  window.OfflineAudioContext = class extends Context {
+    override async decodeAudioData(data: ArrayBuffer): Promise<AudioBuffer> {
+      const native = super.decodeAudioData(data);
+      const attempt = ++state.started;
+      state.active++;
+      state.peak = Math.max(state.peak, state.active);
+      try {
+        if (attempt !== holdAt) return await native;
+        state.waiting = true;
+        const [buffer] = await Promise.all([
+          native,
+          new Promise<void>(done => {
+            Reflect.set(window, "releaseDecode", done);
+          }),
+        ]);
+        if (reject) throw new Error("Deferred decode failure");
+        return buffer;
+      } finally {
+        if (attempt === holdAt) state.waiting = false;
+        state.active--;
+      }
+    }
+  };
+}
+
+const decodeStats = (page: Page) => page.evaluate(() => Reflect.get(window, "decodeStats") as {
+  started: number;
+  active: number;
+  peak: number;
+  waiting: boolean;
+});
+
+const releaseDecode = (page: Page) => page.evaluate(() => {
+  const release = Reflect.get(window, "releaseDecode") as () => void;
+  release();
+});
+
+test("serializes native decode and skips superseded replacements", async ({ page, site }) => {
+  await page.addInitScript(watchNativeDecode, { holdAt: 1, reject: false });
+  await page.goto(site.url);
+  const bytes = await readFile(fixture("tone.wav"));
+  await picker(page).setInputFiles(tone("first.wav", bytes));
+  await expect.poll(() => decodeStats(page)).toMatchObject({ started: 1, waiting: true });
+  await picker(page).setInputFiles(tone("superseded.wav", bytes));
+  await picker(page).setInputFiles(tone("latest.wav", bytes));
+  await releaseDecode(page);
+  await expect(page.getByText("latest.wav", { exact: true })).toBeVisible();
+  expect(await decodeStats(page)).toEqual({ started: 2, active: 0, peak: 1, waiting: false });
+  expect((await download(page, L.saveImage)).name).toMatch(/^latest/);
+});
+
+test("opens an image while a superseded audio decoder is still finishing", async ({ page, site }) => {
+  await page.addInitScript(watchNativeDecode, { holdAt: 1, reject: false });
+  await page.goto(site.url);
+  await picker(page).setInputFiles(fixture("tone.wav"));
+  await expect.poll(() => decodeStats(page)).toMatchObject({ waiting: true });
+
+  await picker(page).setInputFiles({ name: "latest.webp", mimeType: "image/webp", buffer: webp });
+  const current = page.getByRole("heading", { name: "latest.webp" });
+  await expect(current).toBeVisible();
+  expect(await decodeStats(page)).toMatchObject({ active: 1, waiting: true });
+
+  await releaseDecode(page);
+  await expect.poll(() => decodeStats(page)).toMatchObject({ active: 0, waiting: false });
+  await expect(current).toBeVisible();
+  await expect(page.getByRole("alert")).toBeHidden();
+});
+
+test("plays image audio below Web Audio's guaranteed buffer sample rates at its original speed", async ({ page, site }) => {
+  await page.addInitScript(() => {
+    const Context = window.AudioContext;
+    window.AudioContext = class extends Context {
+      override createBuffer(channels: number, length: number, rate: number) {
+        if (rate < 8000) throw new RangeError("Unsupported buffer sample rate");
+        return super.createBuffer(channels, length, rate);
+      }
+
+      override createBufferSource() {
+        const node = super.createBufferSource();
+        const start = node.start.bind(node);
+        node.start = (when, offset, duration) => {
+          Reflect.set(window, "importedAudio", { rate: node.buffer?.sampleRate, speed: node.playbackRate.value, offset });
+          start(when, offset, duration);
+        };
+        return node;
+      }
+    };
+  });
+  await page.goto(site.url);
+  await picker(page).setInputFiles({
+    name: "gradient_SR1000_N256_H64_F32_L2048_B8.webp",
+    mimeType: "image/webp", buffer: webp,
+  });
+  const track = timeline(page);
+  await expect(track).toBeVisible();
+  await track.click();
+  await button(page, L.play).click();
+  await expect.poll(() => page.evaluate(() => Reflect.get(window, "importedAudio"))).toMatchObject({
+    rate: 8000, speed: 0.125,
+  });
+  const offset: number = await page.evaluate(() => Reflect.get(window, "importedAudio").offset);
+  expect(offset).toBeGreaterThan(7.9);
+  expect(offset).toBeLessThan(8.4);
+  await expect(page.getByRole("alert")).toBeHidden();
+});
+
+test("cancels replacement without exposing stale exports or late decode errors", async ({ page, site }) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.addInitScript(watchNativeDecode, { holdAt: 2, reject: true });
+  await page.goto(site.url);
+  const bytes = await readFile(fixture("tone.wav"));
+  await picker(page).setInputFiles(tone("kept.wav", bytes));
+  await expect(page.getByText("kept.wav", { exact: true })).toBeVisible();
+  await expect(button(page, L.saveImage)).toBeEnabled();
+
+  await picker(page).setInputFiles(tone("cancelled.wav", bytes));
+  await expect.poll(() => decodeStats(page)).toMatchObject({ waiting: true });
+  await expect(button(page, L.saveImage)).toBeDisabled();
+  await button(page, L.cancel).press("Enter");
+  await expect(button(page, L.pickFile)).toBeFocused();
+  await expect(button(page, L.saveImage)).toBeEnabled();
+  await releaseDecode(page);
+  await expect.poll(() => decodeStats(page)).toMatchObject({ active: 0, waiting: false });
+
+  expect((await download(page, L.saveImage)).name).toMatch(/^kept/);
+  await expect(page.getByRole("alert")).toBeHidden();
+  expect(errors).toEqual([]);
+});

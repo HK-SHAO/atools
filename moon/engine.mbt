@@ -1,15 +1,15 @@
 ///|
 /// Returns the host ABI version expected by the JavaScript loader.
 #export_name("dsp_abi")
-pub fn abi() -> Int {
-  7
+pub fn abi() -> Int32 {
+  9
 }
 
 ///|
-let probe_n : Int = 8
+let probe_n : Int32 = 8
 
 ///|
-fn probe_seg(h : Int) -> (FixedArray[Double], FixedArray[Byte])? {
+fn probe_seg(h : Int32) -> (FixedArray[Double], FixedArray[Byte])? {
   if job_words_of(h) < probe_n || job_bytes_of(h) < probe_n {
     None
   } else {
@@ -20,7 +20,7 @@ fn probe_seg(h : Int) -> (FixedArray[Double], FixedArray[Byte])? {
 ///|
 /// Writes the kernel probe pattern into an open job arena.
 #export_name("dsp_probe_stamp")
-pub fn probe_stamp(h : Int) -> Int {
+pub fn probe_stamp(h : Int32) -> Int32 {
   match probe_seg(h) {
     None => 0
     Some((d, b)) => {
@@ -36,7 +36,7 @@ pub fn probe_stamp(h : Int) -> Int {
 ///|
 /// Checks that the kernel can read a probe pattern written by the host.
 #export_name("dsp_probe_check")
-pub fn probe_check(h : Int, want_d : Int, want_b : Int) -> Int {
+pub fn probe_check(h : Int32, want_d : Int32, want_b : Int32) -> Int32 {
   match probe_seg(h) {
     None => 0
     Some((d, b)) => {
@@ -56,7 +56,7 @@ pub fn probe_check(h : Int, want_d : Int, want_b : Int) -> Int {
 ///|
 /// Returns a probe seed or the required probe length.
 #export_name("dsp_probe_want")
-pub fn probe_want(which : Int) -> Int {
+pub fn probe_want(which : Int32) -> Int32 {
   match which {
     0 => 1000
     1 => 200

@@ -1,5 +1,5 @@
 ///|
-fn paint(w : Int, sr : Int, win : Int, exact : Bool) -> Int raise {
+fn paint(w : Int32, sr : Int32, win : Int32, exact : Bool) -> Int32 raise {
   let h = job_open(0, stub_paint_bytes(w))
   assert_true(h >= 1)
   assert_eq(stub_paint(h, w, sr, win, if exact { 1 } else { 0 }), 1)
@@ -7,7 +7,7 @@ fn paint(w : Int, sr : Int, win : Int, exact : Bool) -> Int raise {
 }
 
 ///|
-fn band_at(buf : FixedArray[Byte], x : Int, y : Int, w : Int) -> Double {
+fn band_at(buf : FixedArray[Byte], x : Int32, y : Int32, w : Int32) -> Double {
   let p = (y * w + x) * 4
   let r = buf.unsafe_get(p).to_double()
   let g = buf.unsafe_get(p + 1).to_double()
@@ -16,7 +16,11 @@ fn band_at(buf : FixedArray[Byte], x : Int, y : Int, w : Int) -> Double {
 }
 
 ///|
-fn profile(buf : FixedArray[Byte], w : Int, rows : Int) -> FixedArray[Double] {
+fn profile(
+  buf : FixedArray[Byte],
+  w : Int32,
+  rows : Int32,
+) -> FixedArray[Double] {
   let out = FixedArray::make(w, 0.0)
   for x = 0; x < w; x = x + 1 {
     let mut s = 0.0
@@ -29,7 +33,7 @@ fn profile(buf : FixedArray[Byte], w : Int, rows : Int) -> FixedArray[Double] {
 }
 
 ///|
-fn decode(prof : FixedArray[Double]) -> Int raise {
+fn decode(prof : FixedArray[Double]) -> Int32 raise {
   let n = prof.length()
   let h = job_open(stub_decode_words(n), 0)
   assert_true(h >= 1)
@@ -43,30 +47,30 @@ fn decode(prof : FixedArray[Double]) -> Int raise {
 }
 
 ///|
-fn pk_width(p : Int) -> Int {
+fn pk_width(p : Int32) -> Int32 {
   p & 0xffff
 }
 
 ///|
-fn pk_sr(p : Int) -> Int {
+fn pk_sr(p : Int32) -> Int32 {
   stub_sr.unsafe_get((p >> 16) & 0xf)
 }
 
 ///|
-fn pk_win(p : Int) -> Int {
+fn pk_win(p : Int32) -> Int32 {
   stub_wins.unsafe_get((p >> 20) & 3)
 }
 
 ///|
-fn pk_exact(p : Int) -> Bool {
+fn pk_exact(p : Int32) -> Bool {
   ((p >> 22) & 1) == 1
 }
 
 ///|
 fn resample_profile(
   buf : FixedArray[Byte],
-  w : Int,
-  rows : Int,
+  w : Int32,
+  rows : Int32,
   s : Double,
   noise : Double,
 ) -> FixedArray[Double] {
@@ -144,7 +148,7 @@ test "white box: a narrow image decodes from the bottom, and absent receipts do 
 }
 
 ///|
-fn flip_bit(buf : FixedArray[Byte], w : Int, bit : Int) -> Unit {
+fn flip_bit(buf : FixedArray[Byte], w : Int32, bit : Int32) -> Unit {
   for x = 4 + bit * 4; x < 8 + bit * 4; x = x + 1 {
     let cur = buf.unsafe_get(x * 4).to_int()
     let flip = if cur == stub_light { stub_dark } else { stub_light }
@@ -208,7 +212,7 @@ test "white box: row count and both ladders answer via the exported surface, out
 
 ///|
 test "white box: parameters that do not fit write no receipt (not a broken one)" {
-  let bad : FixedArray[(Int, Int, Int)] = [
+  let bad : FixedArray[(Int32, Int32, Int32)] = [
     (400, 12345, 512),
     (400, 44100, 300),
     (1, 44100, 512),

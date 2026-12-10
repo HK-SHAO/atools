@@ -1,5 +1,5 @@
 ///|
-let probe_wins : FixedArray[Int] = [256, 512, 1024, 2048, 4096]
+let probe_wins : FixedArray[Int32] = [256, 512, 1024, 2048, 4096]
 
 ///|
 let ulp_epsilon : Double = 0x1.0p-52
@@ -7,9 +7,9 @@ let ulp_epsilon : Double = 0x1.0p-52
 ///|
 fn peak_ulps(
   arena : FixedArray[Double],
-  off : Int,
+  off : Int32,
   golden : FixedArray[Double],
-  n : Int,
+  n : Int32,
 ) -> Double {
   let mut peak = 0.0
   for i = 0; i < n; i = i + 1 {
@@ -34,7 +34,7 @@ fn peak_ulps(
 }
 
 ///|
-fn noise_array(n : Int, start : Int) -> FixedArray[Double] {
+fn noise_array(n : Int32, start : Int32) -> FixedArray[Double] {
   let out = FixedArray::make(n, 0.0)
   let mut v = start
   for i = 0; i < n; i = i + 1 {
@@ -45,7 +45,7 @@ fn noise_array(n : Int, start : Int) -> FixedArray[Double] {
 }
 
 ///|
-fn fill_fft(s : Int, win : Int, src : FixedArray[Double]) -> Unit {
+fn fill_fft(s : Int32, win : Int32, src : FixedArray[Double]) -> Unit {
   let arena = slot_mem.unsafe_get(s)
   for i = 0; i < win; i = i + 1 {
     arena.unsafe_set(i, src.unsafe_get(i))
@@ -54,7 +54,7 @@ fn fill_fft(s : Int, win : Int, src : FixedArray[Double]) -> Unit {
 }
 
 ///|
-fn open_fft(win : Int, src : FixedArray[Double]) -> Int {
+fn open_fft(win : Int32, src : FixedArray[Double]) -> Int32 {
   let s = slot_open(win)
   fill_fft(s, win, src)
   s
@@ -160,6 +160,35 @@ test "white box: a full slot pool refuses, and release makes it available again"
 }
 
 ///|
+test "reused FFT slots clear the range exposed by the new window size" {
+  release_all_slots()
+  let large = slot_open(1024)
+  let large_words = slot_words_of(large)
+  slot_mem_of(large).fill(17.0)
+  slot_close(large)
+
+  let small = slot_open(256)
+  let small_words = slot_words_of(small)
+  assert_eq(large, small)
+  assert_true(small_words < large_words)
+  let small_mem = slot_mem_of(small)
+  for i = 0; i < small_words; i = i + 1 {
+    assert_eq(small_mem.unsafe_get(i), 0.0)
+  }
+  small_mem.fill(9.0, end=small_words)
+  slot_close(small)
+
+  let back = slot_open(1024)
+  assert_eq(large, back)
+  assert_eq(slot_words_of(back), large_words)
+  let back_mem = slot_mem_of(back)
+  for i = 0; i < large_words; i = i + 1 {
+    assert_eq(back_mem.unsafe_get(i), 0.0)
+  }
+  slot_close(back)
+}
+
+///|
 test "white box: illegal window lengths are rejected, not crashed on" {
   release_all_slots()
   assert_eq(slot_open(100), -1)
@@ -169,7 +198,7 @@ test "white box: illegal window lengths are rejected, not crashed on" {
 }
 
 ///|
-test "white box: single-sided spectrum flip matches the term-by-term manual formula bit for bit" {
+test "white box: a truncated real spectrum ignores stale bins and retains complex coefficients" {
   release_all_slots()
   let n = 256
   let singles_re : FixedArray[Double] = [2.0, 1.0, 5.0]
@@ -180,6 +209,7 @@ test "white box: single-sided spectrum flip matches the term-by-term manual form
   assert_true(b >= 0)
   let ma = slot_mem.unsafe_get(a)
   let mb = slot_mem.unsafe_get(b)
+  ma.fill(42.0)
   for i = 0; i < 3; i = i + 1 {
     ma.unsafe_set(i, singles_re.unsafe_get(i))
     ma.unsafe_set(n + i, singles_im.unsafe_get(i))
@@ -187,9 +217,10 @@ test "white box: single-sided spectrum flip matches the term-by-term manual form
     mb.unsafe_set(n + i, singles_im.unsafe_get(i))
   }
   mb.unsafe_set(n + 0, 0.0)
-  mb.unsafe_set(n + 2, 0.0)
   mb.unsafe_set(n - 1, 1.0)
   mb.unsafe_set(2 * n - 1, -2.0)
+  mb.unsafe_set(n - 2, 5.0)
+  mb.unsafe_set(2 * n - 2, 3.0)
 
   assert_eq(real_ifft(a, 3), 1)
   inverse(b)
@@ -239,4 +270,81 @@ test "white box: legal bins boundaries" {
   assert_eq(real_ifft(-1, 3), 0)
   assert_eq(real_ifft(n, 3), 0)
   slot_close(s)
+}
+
+///|
+test "paired spectra can skip unneeded bins and the second output" {
+  release_all_slots()
+  let size = 256
+  let full = size / 2 + 1
+  let a = slot_open(size)
+  let b = slot_open(size)
+  let ma = slot_mem.unsafe_get(a)
+  let mb = slot_mem.unsafe_get(b)
+  for which = 4; which < 6; which = which + 1 {
+    let src = noise_array(size, which)
+    for j = 0; j < size; j = j + 1 {
+      let at = pair_off(which, size) + j
+      ma.unsafe_set(at, src.unsafe_get(j))
+      mb.unsafe_set(at, src.unsafe_get(j))
+    }
+  }
+  let bins = 17
+  pair_forward(a)
+  pair_forward(b, single=true, bins~)
+  for which = 0; which < 4; which = which + 1 {
+    let off = pair_off(which, size)
+    for k = 0; k < full; k = k + 1 {
+      let expected = if which < 2 && k < bins {
+        ma.unsafe_get(off + k)
+      } else {
+        0.0
+      }
+      assert_eq(mb.unsafe_get(off + k), expected)
+    }
+  }
+  slot_close(a)
+  slot_close(b)
+}
+
+///|
+test "paired inverse ignores stale coefficients above the cutoff" {
+  release_all_slots()
+  let size = 256
+  let full = size / 2 + 1
+  let a = slot_open(size)
+  let b = slot_open(size)
+  let ma = slot_mem.unsafe_get(a)
+  let mb = slot_mem.unsafe_get(b)
+  for single in [true, false] {
+    for bins in [1, 17, full - 1, full] {
+      for which = 0; which < 4; which = which + 1 {
+        let src = noise_array(full, which + 5)
+        let off = pair_off(which, size)
+        for k = 0; k < full; k = k + 1 {
+          let value = src.unsafe_get(k)
+          mb.unsafe_set(off + k, value)
+          ma.unsafe_set(
+            off + k,
+            if k >= bins || (single && which >= 2) {
+              0.0
+            } else {
+              value
+            },
+          )
+        }
+      }
+      pair_inverse(a)
+      pair_inverse(b, single~, bins~)
+      let from = pair_off(4, size)
+      for j = 0; j < 2 * size; j = j + 1 {
+        assert_eq(
+          ma.unsafe_get(from + j).reinterpret_as_uint64(),
+          mb.unsafe_get(from + j).reinterpret_as_uint64(),
+        )
+      }
+    }
+  }
+  slot_close(a)
+  slot_close(b)
 }

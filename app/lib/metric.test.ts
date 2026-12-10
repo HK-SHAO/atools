@@ -1,13 +1,13 @@
-import { beforeAll, describe, expect, test } from "bun:test";
-import { compileWasm } from "../../scripts/moon";
+import { beforeAll, describe, expect, test } from "vite-plus/test";
+import { readWasm } from "../../scripts/moon";
 import type { Samples } from "./arrays";
 import { attachKernel, loadDsp } from "./dsp";
-import { align, barkDistance, envelopeCorr } from "./metric";
+import { align, barkDistance, compare, envelopeCorr, magnitudes } from "./metric";
 import { VOICE } from "./params";
 import { encode, synthesise } from "./spectrum";
 
 beforeAll(async () => {
-  attachKernel(await loadDsp(compileWasm()));
+  attachKernel(await loadDsp(readWasm()));
 });
 
 const SR = 16000;
@@ -63,7 +63,9 @@ describe("perceptual metrics", () => {
 
   test("a wholly silent take stays finite and bounded", () => {
     const x = voice(1);
-    const d = barkDistance(x, new Float32Array(x.length) as Samples, SR);
+    const silence = new Float32Array(x.length);
+    expect(barkDistance(silence, silence, SR)).toBe(0);
+    const d = barkDistance(x, silence, SR);
     expect(Number.isFinite(d)).toBe(true);
     expect(d).toBeLessThan(30);
   });
@@ -138,4 +140,40 @@ describe("lag search", () => {
       expect(align(x, y, 512).corr).toBeGreaterThan(0.999999);
     }
   });
+
+  test("finds either edge of the lag window across FFT blocks", () => {
+    const random = rng(0x589b);
+    const x = Float32Array.from({ length: 83_015 }, () => random());
+    for (const by of [-2048, 2048]) {
+      const result = align(x, shifted(x, by), 2048);
+      expect(result.corr).toBe(1);
+      expect(result.snr).toBeGreaterThan(300);
+    }
+  });
+});
+
+test("streamed spectral metrics match padded magnitude matrices", () => {
+  const noise = rng(0xbeef);
+  for (const [n, m] of [[0, 1], [255, 256], [512, 257], [4093, 8012], [16_384, 16_384]] as const) {
+    const ref = Float32Array.from({ length: n }, () => noise());
+    const got = Float32Array.from({ length: m }, () => noise() * 0.4);
+    const a = magnitudes(ref, 1024, 256);
+    const b = magnitudes(got, 1024, 256);
+    const count = Math.min(a.length, b.length);
+    const energy = a.subarray(0, count).reduce((sum, v) => sum + v ** 2, 0);
+    const diff = a.subarray(0, count).reduce((sum, v, i) => sum + (v - b[i]!) ** 2, 0);
+    const floor = (xs: Float64Array) =>
+      Math.log(Math.max(1e-30, ...xs.subarray(0, count))) - 80 / 8.686;
+    const fa = floor(a);
+    const fb = floor(b);
+    let sum = 0;
+    for (let i = 0; i < count; i++) {
+      const la = Math.max(Math.log(Math.max(a[i]!, 1e-30)), fa) - fa;
+      const lb = Math.max(Math.log(Math.max(b[i]!, 1e-30)), fb) - fb;
+      sum += (la - lb) ** 2;
+    }
+    const actual = compare(ref, got);
+    expect(actual.conv).toBeCloseTo(10 * Math.log10(Math.max(diff, 1e-30) / Math.max(energy, 1e-30)), 12);
+    expect(actual.lsd).toBeCloseTo(8.686 * Math.sqrt(sum / count), 12);
+  }
 });

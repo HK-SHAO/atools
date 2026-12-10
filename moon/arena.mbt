@@ -1,11 +1,11 @@
 ///|
-let max_jobs : Int = 4
+let max_jobs : Int32 = 4
 
 ///|
-let max_job_words : Int = 1 << 26
+let max_job_words : Int32 = 1 << 26
 
 ///|
-let max_job_bytes : Int = 1 << 26
+let max_job_bytes : Int32 = 1 << 26
 
 ///|
 let job_mem : FixedArray[FixedArray[Double]] = FixedArray::makei(max_jobs, _ => {
@@ -21,7 +21,7 @@ let job_bmem : FixedArray[FixedArray[Byte]] = FixedArray::makei(max_jobs, _ => {
 let job_live : FixedArray[Bool] = FixedArray::make(max_jobs, false)
 
 ///|
-fn job_seg(h : Int) -> Int {
+fn job_seg(h : Int32) -> Int32 {
   let j = h - 1
   if j < 0 || j >= max_jobs || !job_live.unsafe_get(j) {
     return -1
@@ -32,7 +32,7 @@ fn job_seg(h : Int) -> Int {
 ///|
 /// Opens a zeroed job arena, returning zero when the request cannot be served.
 #export_name("dsp_job_open")
-pub fn job_open(dwords : Int, bytes : Int) -> Int {
+pub fn job_open(dwords : Int32, bytes : Int32) -> Int32 {
   if dwords < 0 || bytes < 0 || dwords > max_job_words || bytes > max_job_bytes {
     return 0
   }
@@ -52,7 +52,7 @@ pub fn job_open(dwords : Int, bytes : Int) -> Int {
 ///|
 /// Releases a job arena; invalid handles are ignored.
 #export_name("dsp_job_close")
-pub fn job_close(h : Int) -> Unit {
+pub fn job_close(h : Int32) -> Unit {
   let j = job_seg(h)
   if j < 0 {
     return
@@ -64,8 +64,7 @@ pub fn job_close(h : Int) -> Unit {
 
 ///|
 /// Returns the double arena for an open job, or an empty array.
-#export_name("dsp_job_d")
-pub fn job_d(h : Int) -> FixedArray[Double] {
+pub fn job_d(h : Int32) -> FixedArray[Double] {
   let j = job_seg(h)
   if j < 0 {
     FixedArray::make(0, 0.0)
@@ -76,8 +75,7 @@ pub fn job_d(h : Int) -> FixedArray[Double] {
 
 ///|
 /// Returns the byte arena for an open job, or an empty array.
-#export_name("dsp_job_b")
-pub fn job_b(h : Int) -> FixedArray[Byte] {
+pub fn job_b(h : Int32) -> FixedArray[Byte] {
   let j = job_seg(h)
   if j < 0 {
     FixedArray::make(0, b'\x00')
@@ -89,7 +87,7 @@ pub fn job_b(h : Int) -> FixedArray[Byte] {
 ///|
 /// Returns the double capacity of an open job.
 #export_name("dsp_job_words")
-pub fn job_words_of(h : Int) -> Int {
+pub fn job_words_of(h : Int32) -> Int32 {
   let j = job_seg(h)
   if j < 0 {
     0
@@ -101,7 +99,7 @@ pub fn job_words_of(h : Int) -> Int {
 ///|
 /// Returns the byte capacity of an open job.
 #export_name("dsp_job_bytes")
-pub fn job_bytes_of(h : Int) -> Int {
+pub fn job_bytes_of(h : Int32) -> Int32 {
   let j = job_seg(h)
   if j < 0 {
     0
@@ -113,7 +111,7 @@ pub fn job_bytes_of(h : Int) -> Int {
 ///|
 /// Returns the number of open job arenas.
 #export_name("dsp_job_live")
-pub fn job_live_count() -> Int {
+pub fn job_live_count() -> Int32 {
   let mut n = 0
   for j = 0; j < max_jobs; j = j + 1 {
     if job_live.unsafe_get(j) {

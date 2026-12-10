@@ -1,14 +1,15 @@
-import { beforeAll, describe, expect, test } from "bun:test";
-import { compileWasm } from "../../scripts/moon";
+import { beforeAll, describe, expect, test, vi } from "vite-plus/test";
+import { readWasm } from "../../scripts/moon";
 import type { Samples } from "./arrays";
 import { attachKernel, loadDsp } from "./dsp";
-import { evaluateRow, sameSpectrum } from "./audit";
+import { audit, evaluateRow, sameSpectrum } from "./audit";
+import { spectrumToPng } from "./image";
 import { VOICE } from "./params";
 import { resample } from "./resample";
 import { encode, synthesise } from "./spectrum";
 
 beforeAll(async () => {
-  attachKernel(await loadDsp(compileWasm()));
+  attachKernel(await loadDsp(readWasm()));
 });
 
 const SR = 8000;
@@ -24,9 +25,6 @@ function signal(samples: number, sr: number): Samples {
   }
   return out;
 }
-
-// Fine synthesis carries a time budget (glBudgetMs); two runs may drift a little
-const near = (a: number, b: number, tol: number): boolean => Math.abs(a - b) <= tol;
 
 describe("sameSpectrum", () => {
   test("agrees on a match and rejects field by field", async () => {
@@ -45,52 +43,49 @@ describe("sameSpectrum", () => {
   });
 });
 
-describe("evaluateRow cache reuse", () => {
-  // Guard semantics: sameSpectrum only proves the read-back spectrum equals the encoded
-  // one. That the cached audio is a fine synthesis of the same spectrum comes from the
-  // caller contract (useAudit passes only the current job's audio).
-
-  test("matching spectra take the reuse path: a bad cache passes through untouched (a fresh synthesis cannot reach corr≈0)", async () => {
-    const pcm = resample(signal(SR * 2, 44100), 44100, SR);
-    const spec = await encode(pcm, SR, VOICE);
-    const cached = await synthesise(spec, undefined, undefined, "fine");
-
-    const reused = await evaluateRow(pcm, spec, spec, cached, false);
-    const fresh = await evaluateRow(pcm, spec, spec, null, false);
-    for (const key of ["corr", "snr", "lsd"] as const) {
-      const tol = key === "corr" ? 0.02 : key === "snr" ? 1 : 0.3;
-      expect(
-        near(reused[key]!, fresh[key]!, tol),
-        `${key}: reused ${reused[key]} vs computed fresh ${fresh[key]}`,
-      ).toBe(true);
-    }
-    expect(reused.level).toBe(0);
-
-    // All-zero cache with matching spectra must take the reuse path (if reuse did not
-    // happen, corr would sit near the high fresh value)
-    const hit = await evaluateRow(pcm, spec, spec, new Float32Array(cached.length), false);
-    expect(hit.corr).toBeLessThan(0.5);
-  });
-
-  test("mismatched spectra refuse reuse: a tampered spectrum must be re-synthesised", async () => {
-    const pcm = resample(signal(SR * 2, 44100), 44100, SR);
-    const spec = await encode(pcm, SR, VOICE);
-    const levels = spec.levels.slice();
-    for (let i = 0; i < levels.length; i += 97) levels[i] = Math.min(255, levels[i]! + 9);
-    const tampered = { ...spec, levels };
-
-    // The guard refuses reuse even when the cache passed in is all zeros, and
-    // re-synthesises from the tampered spectrum, so the result still tracks the input.
-    // A guard that degraded into unconditional reuse would let the zeros drop corr to 0.
-    const bad = await evaluateRow(pcm, spec, tampered, new Float32Array(pcm.length), false);
-    expect(bad.corr).toBeGreaterThan(0.8);
-  });
-
-  test("reversible strong phase takes the exact path: the self-check loses nothing", async () => {
-    const pcm = resample(signal(SR * 2, 44100), 44100, SR);
+describe("PNG quality comparison", () => {
+  test("reuse requires all encoded coefficients to match", async () => {
+    const pcm = signal(SR + 1, SR);
     const spec = await encode(pcm, SR, { ...VOICE, mode: "exact" });
-    const row = await evaluateRow(pcm, spec, spec, null, true);
-    expect(row.level).toBe(0);
-    expect(row.corr).toBeGreaterThan(0.999);
+    const cached = await synthesise(spec);
+    const reused = await evaluateRow(pcm, spec, spec, cached);
+    const fresh = await evaluateRow(pcm, spec, spec, null);
+    expect(reused).toEqual(fresh);
+    expect(reused.identical).toBe(true);
+    expect(reused.snr).toBeGreaterThan(75);
+
+    const low = spec.precision!.low.slice();
+    low[0] = low[0]! ^ 127;
+    const changed = { ...spec, precision: { ...spec.precision!, low } };
+    const zero = new Float32Array(pcm.length);
+    expect((await evaluateRow(pcm, spec, spec, zero)).corr).toBe(0);
+    const recalculated = await evaluateRow(pcm, spec, changed, zero);
+    expect(recalculated.identical).toBe(false);
+    expect(recalculated.corr).toBeGreaterThan(0.99);
+  });
+
+  test("compact checks report spectral error only", async () => {
+    const pcm = signal(SR, SR);
+    const spec = await encode(pcm, SR, VOICE);
+    const row = await evaluateRow(pcm, spec, spec, null);
+    expect(row.snr).toBeNull();
+    expect(row.corr).toBeNull();
+    expect(row.lsd).toBeGreaterThanOrEqual(0);
+  });
+
+  test("a native recoding failure leaves the original verification available", async () => {
+    const pcm = signal(SR, SR);
+    const spec = await encode(pcm, SR, { ...VOICE, mode: "exact" });
+    const png = await spectrumToPng(spec);
+    const bitmap = vi.fn().mockRejectedValue(new Error("Canvas image exceeds native dimensions"));
+    vi.stubGlobal("createImageBitmap", bitmap);
+    vi.stubGlobal("OffscreenCanvas", class {});
+    try {
+      const rows = await audit(pcm, spec, png, "wide");
+      expect(bitmap).toHaveBeenCalledTimes(2);
+      expect(rows).toMatchObject([{ kind: "original", identical: true }]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

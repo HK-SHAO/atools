@@ -1,340 +1,241 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import DEMO_URL from "../assets/demo.ogg";
-import { decodeAudioFile } from "../lib/audio";
+import { decodeAudioFile, MAX_AUDIO_BYTES, sniffAudio, type Decoded } from "../lib/audio";
 import type { Samples } from "../lib/arrays";
-import { sniff, type Container, type ReadMode } from "../lib/container";
-import { t } from "../lib/i18n";
-import { FINENESS, VOICE, clampEncode, reopen, type Encode } from "../lib/params";
-import { slice, trimRange } from "../lib/resample";
-import { Aborted, cutoffOf, fitEncode, type Meta, type Spectrum } from "../lib/spectrum";
-import { scope } from "./pipeline";
+import { downloadName, sniff, type ReadMode } from "../lib/container";
+import { t, type Key } from "../lib/i18n";
+import { VOICE, clampEncode, sourceSr, type Encode } from "../lib/params";
+import { MAX_IMAGE_BYTES } from "../lib/png";
+import { resampledLength, sampleRange } from "../lib/resample";
+import { Aborted, fitEncode, type Spectrum } from "../lib/spectrum";
+import { createScope } from "./pipeline";
 
-interface Source {
-  pcm: Samples;
-  sr: number;
+interface AudioSource extends Decoded {
   name: string;
 }
 
-interface Job {
+interface Output {
   spec: Spectrum;
-  png: Blob;
-  ref: Samples;
   audio: Samples | null;
-  audioFine: boolean; // whether audio came from fine rendering (the audit reuses it only then)
+  audioFine: boolean;
 }
 
-export type Stage = { label: string; value: number } | null;
+export type Project = Output & (
+  | { kind: "audio"; source: AudioSource; ref: Samples; image: Blob; imageName: string; enc: Encode }
+  | { kind: "image"; source: { name: string }; mode: ReadMode }
+);
 
+type StageKind = "open" | "convert" | "restore" | "refine";
+export type Stage = { kind: StageKind; label: string; value: number | null } | null;
+export type SetEncode = (next: Encode | ((current: Encode) => Encode)) => void;
+
+interface Operation {
+  kind: StageKind;
+  controller: AbortController;
+  restore?: Promise<Samples | null>;
+}
+
+interface View {
+  project: Project | null;
+  stage: Stage;
+  error: string | null;
+  hint: string | null;
+}
+
+interface Result {
+  project: Project;
+  hint?: string | null;
+}
+
+const INITIAL: View = { project: null, stage: null, error: null, hint: null };
 const IMAGE_EXT = /\.(png|jpe?g|jpe|webp|gif|bmp|avif)$/i;
 
-const nextFrame = () => new Promise<void>(done => setTimeout(done, 0));
-
-function adoptMeta(meta: Meta): Encode {
-  const at = FINENESS.findIndex(f => f.win >= meta.win);
-  return {
-    mode: meta.exact ? "exact" : "compact",
-    sr: 0,
-    bits: meta.bits > 0 ? meta.bits : 8,
-    fineness: (at < 0 ? FINENESS.length - 1 : at) as Encode["fineness"],
-    fmax: 0,
-    start: 0,
-    end: 0,
-  };
-}
-
 export function useStudio() {
-  const [source, setSource] = useState<Source | null>(null);
-  const [pick, setPick] = useState<{ enc: Encode; note: string | null }>({ enc: VOICE, note: null });
-  const [job, setJob] = useState<Job | null>(null);
-  const [mode, setMode] = useState<ReadMode>("compact");
-  const [stage, setStage] = useState<Stage>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [hint, setHint] = useState<string | null>(null);
-  const genRef = useRef(0);
-  const io = scope("studio");
-  const enc = pick.enc;
+  const [io] = useState(createScope);
+  const [view, setView] = useState(INITIAL);
+  const latest = useRef(INITIAL);
+  const active = useRef<Operation | null>(null);
+  const decoding = useRef<Promise<Decoded> | null>(null);
 
-  const generation = useCallback((): (() => boolean) => {
-    io.cancel();
-    const my = ++genRef.current;
-    return () => genRef.current === my;
+  const update = useCallback((patch: Partial<View>) => {
+    const next = { ...latest.current, ...patch };
+    latest.current = next;
+    setView(next);
+  }, []);
+
+  const stop = useCallback((releaseIdle = false) => {
+    const op = active.current;
+    active.current = null;
+    op?.controller.abort();
+    if (op || releaseIdle) io.cancel(releaseIdle);
   }, [io]);
 
-  const jobRef = useRef<Job | null>(null);
-  const pendingRef = useRef<{ spec: Spectrum; p: Promise<Samples | null> } | null>(null);
-  const readyRef = useRef<Promise<void>>(Promise.resolve());
-  const wantedRef = useRef(false);
-  // Loading an image brings its own job (the spectrum read back), so the next encode pass is let through
-  const skipEncodeRef = useRef(false);
+  const cancel = useCallback(() => {
+    if (!active.current) return;
+    stop(true);
+    update({ stage: null });
+  }, [stop, update]);
 
-  const putJob = useCallback((next: Job | null) => {
-    jobRef.current = next;
-    setJob(next);
-  }, []);
-
-  const setEnc = useCallback((next: Encode | ((e: Encode) => Encode)) => {
-    setPick(p => ({ enc: typeof next === "function" ? next(p.enc) : next, note: null }));
-    setHint(null);
-  }, []);
-
-  useEffect(() => {
-    generation();
-    let released = false;
-    let unlock!: () => void;
-    readyRef.current = new Promise<void>(r => (unlock = r));
-    const release = () => {
-      if (!released) {
-        released = true;
-        unlock();
-      }
-    };
-
-    if (!source) {
-      release();
-      return release;
-    }
-    if (skipEncodeRef.current) {
-      skipEncodeRef.current = false;
-      release();
-      return release;
-    }
-    let cancelled = false;
-    const alive = () => !cancelled;
-
-    void (async () => {
-      setStage({ label: t("stageConvert"), value: 0.05 });
-      try {
-        const clipped = slice(source.pcm, source.sr, enc.start, enc.end);
-        const fit = fitEncode(enc, source.sr, clipped.length);
-        if (fit.enc !== enc) {
-          setPick({ enc: fit.enc, note: fit.note });
-          return;
-        }
-        const sr = enc.sr > 0 ? enc.sr : source.sr;
-        const tuned = await io.resample(clipped, source.sr, sr, cutoffOf(enc));
-        if (cancelled) return;
-        await nextFrame();
-
-        const spec = await io.encode(tuned, sr, enc, v => {
-          if (!cancelled) setStage({ label: t("stageEncode"), value: v });
-        });
-        if (cancelled) return;
-
-        setStage({ label: t("stagePack"), value: 1 });
-        await nextFrame();
-        const png = await io.png(spec);
-        if (cancelled) return;
-
-        putJob({ spec, png, ref: tuned, audio: null, audioFine: false });
-        setError(null);
-      } catch (e) {
-        if (cancelled || e instanceof Aborted) return;
-        console.error(e);
-        setError(e instanceof Error ? e.message : t("errConvert"));
-      } finally {
-        release();
-        if (alive()) setStage(null);
-      }
-    })();
-
+  useLayoutEffect(() => {
+    window.addEventListener("pagehide", cancel);
     return () => {
-      cancelled = true;
-      io.cancel();
-      release();
+      window.removeEventListener("pagehide", cancel);
+      stop(true);
     };
-  }, [source, enc, putJob, generation, io]);
+  }, [cancel, stop]);
 
-  const render = useCallback(
-    async (spec: Spectrum, fine: boolean, show: boolean): Promise<Samples | null> => {
-      const alive = generation();
-      const label = fine ? t("stageRefine") : t("stageRestore");
-      const note = (next: Stage): void => {
-        if (show || wantedRef.current) setStage(next);
-      };
-      note({ label, value: 0 });
-      try {
-        const audio = await io.synthesise(spec, fine, v => {
-          if (alive()) note({ label, value: v });
+  const begin = useCallback((kind: StageKind, label: Key): Operation => {
+    stop();
+    const op = { kind, controller: new AbortController() };
+    active.current = op;
+    update({ stage: { kind, label: t(label), value: null }, error: null });
+    return op;
+  }, [stop, update]);
+
+  const report = useCallback((op: Operation, label: Key, value: number | null = null) => {
+    if (active.current !== op) return;
+    const percent = value === null ? null : Math.round(value * 100) / 100;
+    const stage = latest.current.stage;
+    const name = t(label);
+    if (stage?.label !== name || stage.value !== percent)
+      update({ stage: { kind: op.kind, label: name, value: percent } });
+  }, [update]);
+
+  const complete = useCallback(async (op: Operation, fallback: Key, perform: () => Promise<Result>) => {
+    try {
+      const result = await perform();
+      if (active.current !== op) return null;
+      active.current = null;
+      update({ ...result, stage: null });
+      return result.project;
+    } catch (cause) {
+      if (active.current === op) {
+        active.current = null;
+        update({
+          stage: null,
+          error: cause instanceof Aborted ? null : cause instanceof Error ? cause.message : t(fallback),
         });
-        if (!alive()) return null;
-        const cur = jobRef.current;
-        if (!cur || cur.spec !== spec) return null;
-        putJob({ ...cur, audio, audioFine: fine });
-        return audio;
-      } catch (e) {
-        if (e instanceof Aborted) return null;
-        console.error(e);
-        if (alive()) setError(e instanceof Error ? e.message : t("errRestore"));
-        return null;
-      } finally {
-        if (alive()) note(null);
       }
-    },
-    [io, putJob, generation],
-  );
-
-  const bake = useCallback(
-    (spec: Spectrum, show: boolean): Promise<Samples | null> => {
-      const pend = pendingRef.current;
-      if (pend && pend.spec === spec) return pend.p;
-      const p = render(spec, false, show);
-      pendingRef.current = { spec, p };
-      void p.then(() => {
-        if (pendingRef.current?.p === p) pendingRef.current = null;
-      });
-      return p;
-    },
-    [render],
-  );
-
-  const listen = useCallback(async (): Promise<Samples | null> => {
-    for (;;) {
-      const wait = readyRef.current;
-      await wait;
-      if (readyRef.current === wait) break;
+      return null;
     }
-    const j = jobRef.current;
-    if (!j) return null;
-    if (j.audio) return j.audio;
-    if (pendingRef.current?.spec !== j.spec) return bake(j.spec, true);
-    wantedRef.current = true;
-    setStage({ label: t("stageRestore"), value: 0 });
+  }, [update]);
+
+  const restore = useCallback((spec: Spectrum, fine = false): Promise<Samples | null> => {
+    const project = latest.current.project;
+    if (project?.spec !== spec) return Promise.resolve(null);
+    const running = active.current;
+    if (running && !running.restore) return Promise.resolve(null);
+    if (project.audio && (!fine || project.audioFine)) return Promise.resolve(project.audio);
+    if (running?.restore) return running.restore;
+
+    const label = fine ? "stageRefine" : "stageRestore";
+    const op = begin(fine ? "refine" : "restore", label);
+    op.restore = complete(op, "errRestore", async () => {
+      const audio = await io.synthesise(spec, fine, value => report(op, label, value));
+      return {
+        project: { ...project, audio, audioFine: fine },
+        ...(fine ? { hint: t("hintRefined") } : {}),
+      };
+    }).then(result => result?.audio ?? null);
+    return op.restore;
+  }, [begin, complete, io, report]);
+
+  const convert = useCallback(async (op: Operation, source: AudioSource, requested: Encode): Promise<Result> => {
+    op.controller.signal.throwIfAborted();
+    const [start, end] = sampleRange(source.pcm.length, source.sr, requested.start, requested.end);
+    if (end <= start) throw new Error(t("errRange"));
+    const nativeRate = sourceSr(source.sr);
+    const { enc, note } = fitEncode(
+      clampEncode(requested, nativeRate), nativeRate, resampledLength(end - start, source.sr, nativeRate),
+    );
+    report(op, "stageConvert");
+    const { spec, ref, image } = await io.convert(source.pcm, source.sr, enc.sr || nativeRate, enc, (value, phase) => {
+      if (phase === "pack") report(op, "stagePack");
+      else report(op, "stageEncode", value);
+    });
+    return {
+      project: {
+        kind: "audio", source, spec, ref, image, imageName: downloadName(source.name, spec.meta),
+        audio: null, audioFine: false, enc,
+      },
+      hint: note,
+    };
+  }, [io, report]);
+
+  const apply: SetEncode = useCallback(change => {
+    const project = latest.current.project;
+    if (project?.kind !== "audio" || active.current) return;
+    const next = typeof change === "function" ? change(project.enc) : change;
+    const op = begin("convert", "stageConvert");
+    void complete(op, "errConvert", () => convert(op, project.source, next));
+  }, [begin, complete, convert]);
+
+  const waitForDecode = useCallback(async (signal: AbortSignal) => {
+    while (decoding.current) await decoding.current.catch(() => {});
+    signal.throwIfAborted();
+  }, []);
+
+  const loadAudio = useCallback(async (op: Operation, blob: Blob, name: string) => {
+    const signal = op.controller.signal;
+    if (blob.size > MAX_AUDIO_BYTES) throw new Error(t("errAudioSize"));
+    await waitForDecode(signal);
+    report(op, "stageDecode");
+    const pending = (async () => {
+      const bytes = await blob.arrayBuffer();
+      signal.throwIfAborted();
+      return decodeAudioFile(bytes, io.decodeAudio, signal);
+    })();
+    decoding.current = pending;
+    let decoded: Decoded;
     try {
-      return await bake(j.spec, true);
+      decoded = await pending;
     } finally {
-      wantedRef.current = false;
-      setStage(null);
+      decoding.current = null;
     }
-  }, [bake]);
+    return convert(op, { ...decoded, name }, VOICE);
+  }, [convert, io, report, waitForDecode]);
 
-  useEffect(() => {
-    if (job && !job.audio) void bake(job.spec, false);
-  }, [job, bake]);
+  const open = useCallback((file: File) => {
+    const op = begin("open", "stageRead");
+    return complete(op, "errFile", async () => {
+      if (file.size === 0) throw new Error(t("errEmptyFile"));
+      const signal = op.controller.signal;
+      const head = new Uint8Array(await file.slice(0, 36).arrayBuffer());
+      signal.throwIfAborted();
+      const image = sniff(head) !== "?" || !sniffAudio(head) &&
+        (file.type.startsWith("image/") || IMAGE_EXT.test(file.name));
+      if (!image) return loadAudio(op, file, file.name);
 
-  // Shared by the demo and file loading: decode → compact mode → range → source.
-  const loadAudio = useCallback(
-    async (bytes: ArrayBuffer, name: string, alive: () => boolean): Promise<void> => {
-      setStage({ label: t("stageDecode"), value: 0 });
-      await nextFrame();
-      const { pcm: mono, sr } = await decodeAudioFile(bytes);
-      if (!alive()) return;
+      if (file.size > MAX_IMAGE_BYTES) throw new Error(t("errImage"));
+      report(op, "stageReadImage");
+      const { spec, mode, guessed } = await io.readImage(file, file.name);
+      const hint = guessed ? t("hintGuessed")
+        : spec.meta.exact && spec.phaseWeak ? t("hintWeakPhase")
+        : spec.meta.exact && !spec.phaseCos && !spec.precision ? t("hintNoPhase")
+        : null;
+      return {
+        project: { kind: "image", source: { name: file.name }, spec, mode, audio: null, audioFine: false },
+        hint,
+      };
+    });
+  }, [begin, complete, io, loadAudio, report]);
 
-      setMode("compact");
-      setPick(p => ({ enc: clampEncode({ ...reopen(p.enc), ...trimRange(mono, sr) }, sr), note: null }));
-      setSource({ pcm: mono, sr, name });
-    },
-    [],
-  );
-
-  const open = useCallback(
-    async (file: File) => {
-      const alive = generation();
-      setError(null);
-      setStage({ label: t("stageRead"), value: 0 });
-      try {
-        const bytes = await file.arrayBuffer();
-        const container: Container = sniff(new Uint8Array(bytes));
-        const looksImage =
-          container !== "?" || file.type.startsWith("image/") || IMAGE_EXT.test(file.name);
-
-        if (looksImage) {
-          setStage({ label: t("stageReadImage"), value: 0 });
-          await nextFrame();
-          const { spec, mode: readMode, guessed } = await io.readImage(
-            new Blob([bytes]),
-            file.name,
-          );
-          if (!alive()) return;
-
-          const label = t("stageSynthesise");
-          setStage({ label, value: 0 });
-          await nextFrame();
-          const pcm = await io.synthesise(spec, false, v => {
-            if (alive()) setStage({ label, value: v });
-          });
-          if (!alive()) return;
-
-          setMode(readMode);
-          setEnc(() => adoptMeta(spec.meta));
-          setSource({ pcm, sr: spec.meta.sr, name: file.name });
-          // Take the spectrum read back as the job: the phase reference (weak ones included) survives,
-          // so "Rebuild phase" has something to work from; re-encoding recomputes phase on the spot and
-          // throws the reference away. The user touching a parameter returns to the normal path.
-          skipEncodeRef.current = true;
-          putJob({
-            spec,
-            png: new Blob([bytes], { type: file.type || "image/png" }),
-            ref: pcm,
-            audio: pcm,
-            audioFine: false,
-          });
-          if (guessed)
-            setHint(t("hintGuessed"));
-          else if (spec.meta.exact && spec.phaseWeak)
-            setHint(t("hintWeakPhase"));
-          else if (spec.meta.exact && !spec.phaseCos)
-            setHint(t("hintNoPhase"));
-          return;
-        }
-
-        await loadAudio(bytes, file.name, alive);
-      } catch (e) {
-        if (!alive() || e instanceof Aborted) return;
-        console.error(e);
-        setError(e instanceof Error ? e.message : t("errFile"));
-      } finally {
-        if (alive()) setStage(null);
-      }
-    },
-    [generation, io, loadAudio, putJob, setEnc],
-  );
-
-  const refine = useCallback(async () => {
-    const j = jobRef.current;
-    if (!j) return;
-    setError(null);
-    if (await render(j.spec, true, true)) setHint(t("hintRefined"));
-  }, [render]);
-
-  const demo = useCallback(async () => {
-    const alive = generation();
-    setError(null);
-    setStage({ label: t("stageRead"), value: 0 });
-    try {
-      const bytes = await (await fetch(DEMO_URL)).arrayBuffer();
-      await loadAudio(bytes, "demo", alive);
-    } catch (e) {
-      if (!alive() || e instanceof Aborted) return;
-      console.error(e);
-      setError(e instanceof Error ? e.message : t("errDemo"));
-    } finally {
-      if (alive()) setStage(null);
-    }
-  }, [generation, loadAudio]);
+  const demo = useCallback(() => {
+    const op = begin("open", "stageRead");
+    return complete(op, "errDemo", async () => {
+      const signal = op.controller.signal;
+      const res = await fetch(DEMO_URL, { signal });
+      if (!res.ok) throw new Error(t("errDemo"));
+      const blob = await res.blob();
+      signal.throwIfAborted();
+      return loadAudio(op, blob, "demo");
+    });
+  }, [begin, complete, loadAudio]);
 
   const clear = useCallback(() => {
-    generation();
-    pendingRef.current = null;
-    putJob(null);
-    setPick(p => (p.note === null ? p : { ...p, note: null }));
-    setSource(null);
-    setError(null);
-    setHint(null);
-  }, [generation, putJob]);
+    stop(true);
+    update(INITIAL);
+  }, [stop, update]);
 
-  return {
-    source,
-    enc,
-    setEnc,
-    job,
-    mode,
-    stage,
-    error,
-    hint: [pick.note, hint].filter(Boolean).join(t("sep")) || null,
-    open,
-    listen,
-    refine,
-    demo,
-    clear,
-  };
+  return { ...view, open, demo, clear, cancel, setEnc: apply, restore };
 }

@@ -1,5 +1,5 @@
-import { beforeAll, describe, expect, test } from "bun:test";
-import { compileWasm } from "../../scripts/moon";
+import { beforeAll, describe, expect, test } from "vite-plus/test";
+import { readWasm } from "../../scripts/moon";
 import {
   ABI,
   attachKernel,
@@ -7,13 +7,14 @@ import {
   loadDsp,
   mustKernel,
   openJob,
+  openSlot,
   type Dsp,
 } from "./dsp";
 
 describe("kernel handshake and memory access", () => {
   let dsp: Dsp;
   beforeAll(async () => {
-    dsp = await loadDsp(compileWasm());
+    dsp = await loadDsp(readWasm());
     attachKernel(dsp);
   });
 
@@ -65,6 +66,58 @@ describe("kernel handshake and memory access", () => {
     }
   });
 
+  test("a closed work area cannot access or release the next owner of its handle", () => {
+    const first = openJob(dsp, 8, 8);
+    first.close();
+    const second = openJob(dsp, 8, 8);
+    try {
+      expect(second.handle).toBe(first.handle);
+      first.close();
+      expect(() => first.d()).toThrow();
+      expect(() => first.b()).toThrow();
+      expect(second.d()).toHaveLength(8);
+      expect(second.b()).toHaveLength(8);
+    } finally {
+      second.close();
+    }
+  });
+
+  test("closed FFT slots cannot access a reused workspace", () => {
+    const first = openSlot(dsp, 256);
+    const id = first.id;
+    first.close();
+    const next = openSlot(dsp, 256);
+    try {
+      expect(next.id).toBe(id);
+      first.close();
+      expect(() => first.id).toThrow();
+      expect(() => first.mem()).toThrow();
+      expect(next.mem().length).toBeGreaterThan(256);
+    } finally {
+      next.close();
+    }
+  });
+
+  test("borrowing job memory does not retain allocations past close", async () => {
+    const fresh = await loadDsp(readWasm());
+    const run = (words: number, bytes: number): void => {
+      const job = openJob(fresh, words, bytes);
+      try {
+        expect(job.d()).toHaveLength(words);
+        expect(job.b()).toHaveLength(bytes);
+      } finally {
+        job.close();
+      }
+    };
+    for (const [words, bytes] of [[1 << 19, 0], [0, 1 << 22]] as const) {
+      run(words, bytes);
+      const peak = fresh.kernel.memory.buffer.byteLength;
+      for (let i = 0; i < 6; i++) run(words, bytes);
+      expect(fresh.kernel.memory.buffer.byteLength).toBe(peak);
+    }
+    expect(fresh.kernel.dsp_job_live()).toBe(0);
+  });
+
   test("a missing kernel throws on the spot instead of quietly switching paths", () => {
     const held = mustKernel();
     attachKernel(null);
@@ -77,7 +130,7 @@ describe("kernel handshake and memory access", () => {
   });
 
   test("zero imports: the kernel asks its host for nothing", () => {
-    const module = new WebAssembly.Module(compileWasm());
+    const module = new WebAssembly.Module(readWasm());
     expect(WebAssembly.Module.imports(module)).toEqual([]);
     expect(WebAssembly.Module.exports(module).some(e => e.name === "memory")).toBe(true);
   });
@@ -94,22 +147,22 @@ describe("kernel startup paths", () => {
 
   test("repeated calls share one load, and kernelReady really waits until it is attached", async () => {
     const host = createKernelHost();
-    const first = host.start({ fft: false }, compileWasm());
-    expect(host.start({ fft: false }, compileWasm())).toBe(first);
+    const first = host.start(readWasm());
+    expect(host.start(readWasm())).toBe(first);
     await host.ready();
     expect(host.must()).toBe(await first);
   });
 
   test("usable without the FFT tables: the stub rows the main thread wants answer", async () => {
     const host = createKernelHost();
-    await host.start({ fft: false }, compileWasm());
+    await host.start(readWasm());
     expect(host.must().kernel.dsp_stub_rows()).toBeGreaterThan(0);
   });
 
   test("a failed load does not poison the next start", async () => {
     const host = createKernelHost();
-    await expect(host.start({ fft: false }, new Uint8Array())).rejects.toThrow();
-    const recovered = await host.start({ fft: false }, compileWasm());
+    await expect(host.start(new Uint8Array())).rejects.toThrow();
+    const recovered = await host.start(readWasm());
     expect(host.must()).toBe(recovered);
   });
 });

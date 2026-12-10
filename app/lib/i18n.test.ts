@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { applyHead, LANG, pickLang, strings, t, type Key } from "./i18n";
 
 const EN = strings("en");
@@ -27,7 +27,7 @@ describe("dictionary parity", () => {
 
 describe("pickLang", () => {
   test("every spelling of Chinese lands on zh", () => {
-    for (const tag of ["zh", "zh-CN", "zh-Hans", "zh-Hant-TW", "zh_CN", "ZH-cn"]) {
+    for (const tag of ["zh", "zh-CN", "zh-Hans", "zh-Hant-TW", "ZH-cn"]) {
       expect(pickLang([tag]), tag).toBe("zh");
     }
   });
@@ -38,9 +38,9 @@ describe("pickLang", () => {
     }
   });
 
-  test("Chinese anywhere in the list wins", () => {
-    expect(pickLang(["en-GB", "zh-TW"])).toBe("zh");
-    expect(pickLang(["fr", "en"])).toBe("en");
+  test("uses the first supported browser preference", () => {
+    expect(pickLang(["en-GB", "zh-TW"])).toBe("en");
+    expect(pickLang(["fr", "zh-CN", "en"])).toBe("zh");
   });
 
   test("the module settled on one of the two", () => {
@@ -58,15 +58,13 @@ describe("t", () => {
   });
 
   test("a hole the caller forgot stays visible instead of vanishing", () => {
-    expect(t("verifying", {})).toContain("{pct}");
-    expect(t("verifying", { total: "40" })).toContain("{pct}");
+    expect(t("headDetected", {})).toContain("{head}");
+    expect(t("headDetected", { total: "40" })).toContain("{head}");
   });
 
   test("values ride across whole, whatever they contain", () => {
-    expect(t("verifying", { pct: "40" })).toBe(EN.verifying.replace("{pct}", "40"));
-    expect(t("credit", { name: "SPECTRUM v1.0.1" })).toBe(
-      EN.credit.replace("{name}", "SPECTRUM v1.0.1"),
-    );
+    const name = "Spectrum {author}";
+    expect(t("credit", { name })).toBe(strings(LANG).credit.replace("{name}", name));
   });
 });
 

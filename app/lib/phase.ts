@@ -1,45 +1,38 @@
-import { jobSlice, mustKernel } from "./dsp.ts";
-
 export const TUNE = {
-  pghi: true,
-  relaxFloor: true,
   momentum: 0.99,
   gamma: 0.25645,
-  tol: [0.1, 1e-10] as [number, number],
-  rtisi: true,
+  tol: [0.1, 1e-10],
   rtisiIters: 8,
   rtisiBudget: 5e7,
-  rtisiGl: 0,
   anchorLambda: 0.85,
   deadZone: 0.1,
   fine: {
     rtisiIters: 16,
     rtisiBudget: 2e8,
     glIters: 8,
-    glBudgetMs: 12_000,
+    glCells: 20_000_000,
   },
-};
+} as const;
 
-export function phaseFromMagnitude(
-  mag: Float64Array,
-  frames: number,
-  bins: number,
-  win: number,
-  hop: number,
-): Float64Array {
-  const n = frames * bins;
-  const phase = new Float64Array(n);
-  if (frames < 2 || bins < 2 || hop < 1 || mag.length < n) return phase;
-  const dsp = mustKernel();
-  const k = dsp.kernel;
-  const h = k.dsp_pghi_open(frames, bins, win, hop, TUNE.gamma, TUNE.tol[0], TUNE.tol[1]);
-  if (h === 0) throw new Error(`Could not open a PGHI job: frames=${frames} bins=${bins} win=${win}`);
-  try {
-    jobSlice(dsp, h, k.dsp_pghi_off(h, 0), n).set(mag.subarray(0, n));
-    if (k.dsp_pghi_run(h) !== 1) throw new Error(`PGHI rejected job ${h}`);
-    phase.set(jobSlice(dsp, h, k.dsp_pghi_off(h, 1), n));
-  } finally {
-    k.dsp_pghi_close(h);
+export interface PhaseAnchor {
+  cos: Uint8Array;
+  sin: Uint8Array;
+  w: Uint8Array;
+}
+
+export function seedWithAnchor(phase: Float64Array, anchor: PhaseAnchor): void {
+  const cells = Math.min(phase.length, anchor.w.length, anchor.cos.length, anchor.sin.length);
+  for (let i = 0; i < cells; i++) {
+    const weight = anchor.w[i]! * (0.9 / 255);
+    if (weight < 0.05) continue;
+    const r = anchor.cos[i]! - 127.5;
+    const im = anchor.sin[i]! - 127.5;
+    const length = Math.sqrt(r * r + im * im);
+    if (length <= 127.5 * TUNE.deadZone) continue;
+    const prior = phase[i]!;
+    phase[i] = Math.atan2(
+      Math.sin(prior) * (1 - weight) + (im / length) * weight,
+      Math.cos(prior) * (1 - weight) + (r / length) * weight,
+    );
   }
-  return phase;
 }

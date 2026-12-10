@@ -1,14 +1,14 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { compileWasm } from "../../scripts/moon";
+import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
+import { readWasm } from "../../scripts/moon";
 import type { Samples } from "./arrays";
 import { attachKernel, loadDsp, openJob, type Dsp } from "./dsp";
-import { align, magnitudes, spectral } from "./metric";
+import { align, compare } from "./metric";
 import { rtisiLa, type Band } from "./rtisi";
 import { Frames } from "./stft";
 
 let dsp: Dsp;
 beforeAll(async () => {
-  dsp = await loadDsp(compileWasm());
+  dsp = await loadDsp(readWasm());
   attachKernel(dsp);
 });
 afterAll(() => attachKernel(null));
@@ -49,6 +49,18 @@ const relative = (a: Float64Array, b: Float64Array): number => {
 };
 
 describe("rtisi (the three things that cross the boundary)", () => {
+  test("indexed magnitudes match dense input through phase seeding and restoration", async () => {
+    const { mag, frames, bins, win, hop, samples } = fixture(256, 65, 4800);
+    const levels = Uint8Array.from(mag, value => Math.min(255, Math.round(value * 7)));
+    const lut = Float64Array.from({ length: 256 }, (_, i) => i / 7);
+    const dense = Float64Array.from(levels, level => lut[level]!);
+    const anchor = { cos: Uint8Array.of(48, 210), sin: Uint8Array.of(240, 160), w: Uint8Array.of(30, 80) };
+    const seed = { anchor };
+    const output = await rtisiLa(dense, frames, bins, win, hop, samples, { seed });
+    const indexed = await rtisiLa({ levels, lut }, frames, bins, win, hop, samples, { seed });
+    expect(indexed).toEqual(output);
+  });
+
   test("given the true phase it comes back nearly unchanged (the numbers on this host path really are right)", async () => {
     const fx = fixture(256, 64, 16000);
     const y = await rtisiLa(fx.mag, fx.frames, fx.bins, fx.win, fx.hop, fx.samples, {
@@ -86,6 +98,13 @@ describe("rtisi (the three things that cross the boundary)", () => {
     let peak = 0;
     for (const v of clamped) peak = Math.max(peak, Math.abs(v));
     expect(peak).toBe(0);
+    const indexed = { levels: new Uint8Array(fb), lut: new Float64Array(256).fill(1) };
+    const separateLevels = await rtisiLa(indexed, fx.frames, fx.bins, fx.win, fx.hop, fx.samples, {
+      iters: 4,
+      warm: fx.truth.slice(),
+      band,
+    });
+    expect(separateLevels).toEqual(clamped);
 
     const hard = await rtisiLa(fx.mag, fx.frames, fx.bins, fx.win, fx.hop, fx.samples, {
       iters: 4,
@@ -153,11 +172,10 @@ describe("metric", () => {
     expect(align(a, b, 64).corr).toBeGreaterThan(0.999);
   });
 
-  test("magnitudes + spectral give zero error on identical input", () => {
+  test("spectral metrics give zero error on identical input", () => {
     const x = new Float32Array(2048);
     for (let i = 0; i < x.length; i++) x[i] = Math.sin((2 * Math.PI * 50 * i) / 8000);
-    const m = magnitudes(x, 256, 64);
-    const s = spectral(m, m);
+    const s = compare(x, x);
     expect(s.lsd).toBeCloseTo(0, 3);
     expect(s.conv).toBeLessThan(-100);
   });

@@ -1,68 +1,45 @@
-import { existsSync, readFileSync, watch } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import path from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const moonDir = path.join(fileURLToPath(new URL("..", import.meta.url)), "moon");
-const artifact = path.join(moonDir, "_build/wasm/release/build/dsp.wasm");
+export const moonDir = fileURLToPath(new URL("../moon", import.meta.url));
+const artifact = join(moonDir, "_build/wasm/release/build/dsp.wasm");
 
-const moonBin = (): string => {
-  if (process.env.MOON) return process.env.MOON;
+function runMoon(args: string[]): void {
   const exe = process.platform === "win32" ? "moon.exe" : "moon";
-  for (const dir of (process.env.PATH ?? "").split(path.delimiter))
-    if (dir && existsSync(path.join(dir, exe))) return path.join(dir, exe);
-  const installed = path.join(homedir(), ".moon", "bin", exe);
-  return existsSync(installed) ? installed : exe;
-};
+  const projectHome = fileURLToPath(new URL("../.cache/moon", import.meta.url));
+  const installed = join(homedir(), ".moon", "bin", exe);
+  const moonHome = process.env.MOON_HOME ??
+    (!process.env.MOON && existsSync(join(projectHome, "bin", exe)) ? projectHome : undefined);
+  const command = process.env.MOON ?? (moonHome ? join(moonHome, "bin", exe) : exe);
+  const run = (bin: string) => spawnSync(bin, args, {
+    cwd: moonDir,
+    env: moonHome ? { ...process.env, MOON_HOME: moonHome } : process.env,
+    stdio: "inherit",
+  });
+  let result = run(command);
+  const error = result.error as NodeJS.ErrnoException | undefined;
+  if (command === exe && error?.code === "ENOENT" && existsSync(installed)) result = run(installed);
+  if (result.error) throw new Error("Install MoonBit or set MOON to the compiler path", { cause: result.error });
+  if (result.status !== 0) throw new Error(`MoonBit ${args[0]} failed (${result.signal ?? result.status})`);
+}
 
-let cache: Uint8Array<ArrayBuffer> | null = null;
+export function buildKernel(): void {
+  runMoon(["build", "--release", "--deny-warn", "--target", "wasm"]);
+}
 
-const missingToolchain = (message?: string): Error =>
-  new Error(
-    `Cannot find the moon toolchain: install MoonBit (usually in ~/.moon/bin) or point MOON at it.\n${message ?? ""}`,
-  );
+let bytes: Uint8Array<ArrayBuffer> | undefined;
+
+export function readWasm(): Uint8Array<ArrayBuffer> {
+  return (bytes ??= readFileSync(artifact));
+}
 
 export function compileWasm(): Uint8Array<ArrayBuffer> {
-  if (cache) return cache;
-  const build = (): ReturnType<typeof Bun.spawnSync> => {
-    try {
-      return Bun.spawnSync([moonBin(), "build", "--release", "--deny-warn", "--target", "wasm"], {
-        cwd: moonDir,
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-    } catch (error) {
-      throw missingToolchain(String(error));
-    }
-  };
-
-  const done = build();
-  if (!done.success) {
-    try {
-      Bun.spawnSync([moonBin(), "clean"], { cwd: moonDir });
-    } catch {}
-    const retry = build();
-    if (!retry.success) throw new Error(`moon build failed:\n${retry.stdout}\n${retry.stderr}`);
-  }
-  return (cache = new Uint8Array(readFileSync(artifact)));
+  if (bytes) return bytes;
+  buildKernel();
+  return readWasm();
 }
 
-export function watchKernel(): void {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  watch(moonDir, { recursive: true }, (_event, file) => {
-    if (!file || file.startsWith("_build") || !/\.(mbt|pkg|mod)$/.test(file)) return;
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = null;
-      cache = null;
-      try {
-        compileWasm();
-        console.log("[moon] kernel rebuilt");
-      } catch (error) {
-        console.error(error);
-      }
-    }, 80);
-  });
-}
-
-compileWasm();
+if (import.meta.main) runMoon(process.argv.slice(2));

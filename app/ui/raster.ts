@@ -10,42 +10,49 @@ export interface Raster {
 
 const MAX_SHEET_WIDTH = 2400;
 
-export function buildSheet(spec: Spectrum, rows: number, maxWidth = MAX_SHEET_WIDTH): Raster {
-  const { levels, meta } = spec;
-  const { bins, frames } = meta;
-
-  const width = Math.max(1, Math.min(frames, maxWidth));
+export function buildSheet(spec: Spectrum, rows: number): Raster {
+  const { levels, meta: { bins, frames } } = spec;
+  const width = Math.max(1, Math.min(frames, MAX_SHEET_WIDTH));
   const height = Math.max(1, Math.min(rows, bins));
-  const data = new Uint8ClampedArray(width * height * 4).fill(255) as Pixels;
+  const data = new Uint8ClampedArray(width * height * 4) as Pixels;
+  const ends = Uint16Array.from({ length: height }, (_, y) =>
+    bins - Math.round(bins * (1 - (y + 1) / height)),
+  );
+  const peaks = new Uint8Array(height);
+  const scale = frames / width;
 
-  const sx = frames / width;
-  const best = new Uint8Array(width);
-
-  for (let y = 0; y < height; y++) {
-    best.fill(0);
-    const hi = Math.round(bins * (1 - y / height));
-    const lo = Math.max(0, Math.round(bins * (1 - (y + 1) / height)));
-
-    for (let b = bins - hi; b <= bins - 1 - lo; b++) {
-      for (let x = 0; x < width; x++) {
-        const from = Math.floor(x * sx);
-        const to = Math.min(frames, Math.max(from + 1, Math.floor((x + 1) * sx)));
-        let m = 0;
-        for (let f = from; f < to; f++) {
-          const lv = levels[f * bins + b]!;
-          if (lv > m) m = lv;
+  for (let x = 0; x < width; x++) {
+    peaks.fill(0);
+    const from = Math.floor(x * scale);
+    const to = x === width - 1 ? frames : Math.floor((x + 1) * scale);
+    for (let frame = from; frame < to; frame++) {
+      const start = frame * bins;
+      if (height === bins) {
+        for (let b = 0; b < bins; b++) {
+          const value = levels[start + b]!;
+          if (value > peaks[b]!) peaks[b] = value;
         }
-        if (m > best[x]!) best[x] = m;
+      } else {
+        let b = 0;
+        for (let y = 0; y < height; y++) {
+          const end = ends[y]!;
+          let peak = peaks[y]!;
+          for (; b < end; b++) {
+            const value = levels[start + b]!;
+            if (value > peak) peak = value;
+          }
+          peaks[y] = peak;
+        }
       }
     }
 
-    let o = y * width * 4;
-    for (let x = 0; x < width; x++) {
-      const c = best[x]! * 3;
-      data[o] = RAMP[c]!;
-      data[o + 1] = RAMP[c + 1]!;
-      data[o + 2] = RAMP[c + 2]!;
-      o += 4;
+    for (let y = 0; y < height; y++) {
+      const p = ((height - 1 - y) * width + x) * 4;
+      const c = peaks[y]! * 3;
+      data[p] = RAMP[c]!;
+      data[p + 1] = RAMP[c + 1]!;
+      data[p + 2] = RAMP[c + 2]!;
+      data[p + 3] = 255;
     }
   }
 

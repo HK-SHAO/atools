@@ -1,4 +1,4 @@
-import { mustKernel, openJob } from "./dsp";
+import { mustKernel, openJob } from "./dsp.ts";
 
 export const stubRows = (): number => mustKernel().kernel.dsp_stub_rows();
 

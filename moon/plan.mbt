@@ -1,17 +1,18 @@
 ///|
-let max_win : Int = 4096
+let max_win : Int32 = 4096
 
 ///|
-let min_win : Int = 256
+let min_win : Int32 = 256
 
 ///|
-let plan_count : Int = 5
+let plan_count : Int32 = 5
 
 ///|
 priv struct Plan {
-  rev : FixedArray[Int]
+  swaps : FixedArray[Int32]
   cos : FixedArray[Double]
   sin : FixedArray[Double]
+  inverse_sin : FixedArray[Double]
   hann : FixedArray[Double]
 }
 
@@ -19,19 +20,15 @@ priv struct Plan {
 let plans : FixedArray[Plan?] = FixedArray::make(plan_count, None)
 
 ///|
-fn plan_of(win : Int) -> Int {
+fn plan_of(win : Int32) -> Int32 {
   if win < min_win || win > max_win || (win & (win - 1)) != 0 {
     return -1
   }
-  let i = (@math.log2(win.to_double()) - @math.log2(min_win.to_double())).to_int()
-  if i >= plan_count {
-    return -1
-  }
-  i
+  win.ctz() - min_win.ctz()
 }
 
 ///|
-fn plan_at(i : Int) -> Plan? {
+fn plan_at(i : Int32) -> Plan? {
   if i < 0 || i >= plan_count {
     None
   } else {
@@ -42,7 +39,7 @@ fn plan_at(i : Int) -> Plan? {
 ///|
 /// Returns the cached plan for a supported window, or `-1`.
 #export_name("dsp_plan")
-pub fn plan(win : Int) -> Int {
+pub fn plan(win : Int32) -> Int32 {
   let i = plan_of(win)
   if i < 0 {
     return -1
@@ -50,37 +47,41 @@ pub fn plan(win : Int) -> Int {
   match plans.unsafe_get(i) {
     Some(_) => i
     None => {
-      let mut levels = 0
-      while 1 << levels < win {
-        levels = levels + 1
-      }
-      let rev = FixedArray::make(win, 0)
-      for k = 0; k < win; k = k + 1 {
-        let mut r = 0
-        for b = 0; b < levels; b = b + 1 {
-          if (k & (1 << b)) != 0 {
-            r = r | (1 << (levels - 1 - b))
-          }
+      let levels = win.ctz()
+      let fixed_points = 1 << ((levels + 1) / 2)
+      let swaps = FixedArray::make((win - fixed_points) / 2, 0)
+      let mut next = 0
+      let mut reverse = 0
+      for k = 1; k < win; k = k + 1 {
+        let changed_bits = k.ctz() + 1
+        reverse = reverse ^ (win - (win >> changed_bits))
+        if reverse > k {
+          swaps.unsafe_set(next, (k << levels) | reverse)
+          next = next + 1
         }
-        rev.unsafe_set(k, r)
       }
       let half = win / 2
       let n = win.to_double()
       let cos = FixedArray::make(half, 0.0)
       let sin = FixedArray::make(half, 0.0)
+      let inverse_sin = FixedArray::make(half, 0.0)
+      let hann = FixedArray::make(win, 0.0)
       for k = 0; k < half; k = k + 1 {
         let angle = 2.0 * @math.PI * k.to_double() / n
-        cos.unsafe_set(k, @math.cos(angle))
-        sin.unsafe_set(k, @math.sin(angle))
+        let c = @math.cos(angle)
+        let s = @math.sin(angle)
+        cos.unsafe_set(k, c)
+        sin.unsafe_set(k, s)
+        inverse_sin.unsafe_set(k, -s)
+        hann.unsafe_set(k, 0.5 - 0.5 * c)
       }
-      let hann = FixedArray::make(win, 0.0)
-      for k = 0; k < win; k = k + 1 {
+      for k = half; k < win; k = k + 1 {
         hann.unsafe_set(
           k,
           0.5 - 0.5 * @math.cos(2.0 * @math.PI * k.to_double() / n),
         )
       }
-      let p : Plan = { rev, cos, sin, hann, }
+      let p : Plan = { swaps, cos, sin, inverse_sin, hann, }
       plans.unsafe_set(i, Some(p))
       i
     }
@@ -88,39 +89,8 @@ pub fn plan(win : Int) -> Int {
 }
 
 ///|
-/// Returns a plan's bit-reversal table, or an empty array.
-#export_name("dsp_plan_rev")
-pub fn plan_rev_of(i : Int) -> FixedArray[Int] {
-  match plan_at(i) {
-    Some(p) => p.rev
-    None => FixedArray::make(0, 0)
-  }
-}
-
-///|
-/// Returns a plan's cosine table, or an empty array.
-#export_name("dsp_plan_cos")
-pub fn plan_cos_of(i : Int) -> FixedArray[Double] {
-  match plan_at(i) {
-    Some(p) => p.cos
-    None => FixedArray::make(0, 0.0)
-  }
-}
-
-///|
-/// Returns a plan's sine table, or an empty array.
-#export_name("dsp_plan_sin")
-pub fn plan_sin_of(i : Int) -> FixedArray[Double] {
-  match plan_at(i) {
-    Some(p) => p.sin
-    None => FixedArray::make(0, 0.0)
-  }
-}
-
-///|
 /// Returns a plan's Hann window, or an empty array.
-#export_name("dsp_plan_hann")
-pub fn plan_hann_of(i : Int) -> FixedArray[Double] {
+pub fn plan_hann_of(i : Int32) -> FixedArray[Double] {
   match plan_at(i) {
     Some(p) => p.hann
     None => FixedArray::make(0, 0.0)

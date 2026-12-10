@@ -14,7 +14,7 @@ fn ang_gap(a : Double, b : Double) -> Double {
 
 ///|
 fn wb_chirp(
-  n : Int,
+  n : Int32,
   sr : Double,
   from : Double,
   to : Double,
@@ -35,10 +35,10 @@ fn wb_chirp(
 ///|
 fn wb_stft(
   x : FixedArray[Double],
-  win : Int,
-  hop : Int,
-  frames : Int,
-) -> (FixedArray[Double], FixedArray[Double], Int) raise {
+  win : Int32,
+  hop : Int32,
+  frames : Int32,
+) -> (FixedArray[Double], FixedArray[Double], Int32) raise {
   let bins = win / 2 + 1
   let s = slot_open(win)
   assert_true(s >= 0)
@@ -70,27 +70,29 @@ fn wb_stft(
 ///|
 fn wb_run(
   mag : FixedArray[Double],
-  frames : Int,
-  bins : Int,
-  win : Int,
-  hop : Int,
-) -> FixedArray[Double] raise {
+  frames : Int32,
+  bins : Int32,
+  win : Int32,
+  hop : Int32,
+) -> FixedArray[Double] {
   let n = frames * bins
-  let h = pghi_open(frames, bins, win, hop, wb_gamma, wb_tol_hi, wb_tol_lo)
-  assert_true(h >= 1)
-  let base = pghi_off(h, 0)
-  let at = pghi_off(h, 1)
-  let d = job_d(h)
-  for i = 0; i < n; i = i + 1 {
-    d.unsafe_set(base + i, mag.unsafe_get(i))
-  }
-  assert_eq(pghi_run(h), 1)
-  let out = FixedArray::make(n, 0.0)
-  for i = 0; i < n; i = i + 1 {
-    out.unsafe_set(i, job_d(h).unsafe_get(at + i))
-  }
-  pghi_close(h)
-  out
+  let arena = FixedArray::make(2 * n, 0.0)
+  mag.blit_to(arena, len=n, src_offset=0, dst_offset=0)
+  pghi_into({
+    frames,
+    bins,
+    win,
+    hop,
+    gamma: wb_gamma,
+    tol_hi: wb_tol_hi,
+    tol_lo: wb_tol_lo,
+    arena,
+    off_mag: 0,
+    off_phase: n,
+    indexed: false,
+    levels: [],
+  })
+  FixedArray::makei(n, i => arena.unsafe_get(n + i))
 }
 
 ///|
@@ -138,27 +140,34 @@ test "white box: wrap lands in [−π, π] and agrees with atan2" {
 }
 
 ///|
-test "white box: the magnitude region comes in and the phase region comes out" {
+test "white box: phase initialization stays within its output region" {
   let frames = 6
   let bins = 5
   let n = frames * bins
-  let h = pghi_open(frames, bins, 256, 64, wb_gamma, wb_tol_hi, wb_tol_lo)
-  assert_true(h >= 1)
-  assert_eq(pghi_off(h, 0), 0)
-  assert_eq(pghi_off(h, 1), n)
-  assert_eq(pghi_off(h, 2), -1)
-  assert_true(job_words_of(h) >= 2 * n)
-  let d = job_d(h)
+  let arena = FixedArray::make(2 * n + 2, -1.0)
   for i = 0; i < n; i = i + 1 {
-    d.unsafe_set(i, 1.0 + i.to_double())
+    arena.unsafe_set(1 + i, 1.0 + i.to_double())
   }
-  assert_eq(pghi_run(h), 1)
+  pghi_into({
+    frames,
+    bins,
+    win: 256,
+    hop: 64,
+    gamma: wb_gamma,
+    tol_hi: wb_tol_hi,
+    tol_lo: wb_tol_lo,
+    arena,
+    off_mag: 1,
+    off_phase: n + 1,
+    indexed: false,
+    levels: [],
+  })
+  assert_eq(arena.unsafe_get(0), -1.0)
   for i = 0; i < n; i = i + 1 {
-    assert_eq(job_d(h).unsafe_get(i), 1.0 + i.to_double())
+    assert_eq(arena.unsafe_get(1 + i), 1.0 + i.to_double())
+    assert_true(arena.unsafe_get(n + 1 + i).is_finite())
   }
-  pghi_close(h)
-  assert_eq(pghi_off(h, 0), -1)
-  assert_eq(pghi_run(h), 0)
+  assert_eq(arena.unsafe_get(2 * n + 1), -1.0)
 }
 
 ///|
@@ -180,46 +189,56 @@ test "white box: two runs over the same spectrum are bit-identical" {
 }
 
 ///|
-test "white box: a spectrum with no energy, and a single frame, leave the phase at zero" {
+test "white box: indexed phase preserves ties and tolerance boundaries" {
+  let frames = 31
+  let bins = 37
+  let win = 256
+  let hop = 71
+  let n = frames * bins
+  let values : FixedArray[Double] = [
+    0.0, 1.0, wb_tol_hi, wb_tol_lo, 1.1e-10, 0.00390625,
+  ]
+  let table = FixedArray::makei(256, level => {
+    values.unsafe_get(level % values.length())
+  })
+  let levels = FixedArray::makei(n, i => {
+    ((i * 149 + i / bins * 31) & 255).to_byte()
+  })
+  let raw = FixedArray::makei(n, i => {
+    table.unsafe_get(levels.unsafe_get(i).to_int())
+  })
+  let expected = wb_run(raw, frames, bins, win, hop)
+  let arena = FixedArray::make(256 + n, 0.0)
+  table.blit_to(arena, len=256, src_offset=0, dst_offset=0)
+  pghi_into({
+    frames,
+    bins,
+    win,
+    hop,
+    gamma: wb_gamma,
+    tol_hi: wb_tol_hi,
+    tol_lo: wb_tol_lo,
+    arena,
+    off_mag: 0,
+    off_phase: 256,
+    indexed: true,
+    levels,
+  })
+  for i = 0; i < n; i = i + 1 {
+    assert_eq(arena.unsafe_get(256 + i), expected.unsafe_get(i))
+  }
+}
+
+///|
+test "white box: silent spectra stay silent and single frames center their phase" {
   let silent = wb_run(FixedArray::make(64 * 33, 0.0), 64, 33, 64, 16)
   for i = 0; i < silent.length(); i = i + 1 {
     assert_eq(silent.unsafe_get(i), 0.0)
   }
   let one = wb_run(FixedArray::make(33, 1.0), 1, 33, 64, 16)
   for i = 0; i < one.length(); i = i + 1 {
-    assert_eq(one.unsafe_get(i), 0.0)
+    assert_eq(one.unsafe_get(i), if i % 2 == 0 { 0.0 } else { @math.PI })
   }
-}
-
-///|
-test "white box: illegal parameters and stale handles are rejected, not crashed on" {
-  assert_eq(pghi_open(0, 33, 64, 16, wb_gamma, wb_tol_hi, wb_tol_lo), 0)
-  assert_eq(pghi_open(64, 1, 64, 16, wb_gamma, wb_tol_hi, wb_tol_lo), 0)
-  assert_eq(pghi_open(64, 33, 1, 16, wb_gamma, wb_tol_hi, wb_tol_lo), 0)
-  assert_eq(pghi_open(64, 33, 64, 0, wb_gamma, wb_tol_hi, wb_tol_lo), 0)
-  assert_eq(pghi_off(0, 0), -1)
-  assert_eq(pghi_off(9999, 1), -1)
-  assert_eq(pghi_run(0), 0)
-  pghi_close(0)
-  pghi_close(9999)
-}
-
-///|
-test "white box: a full job pool makes pghi_open return 0" {
-  let hs = FixedArray::make(max_jobs, 0)
-  for i = 0; i < max_jobs; i = i + 1 {
-    hs.unsafe_set(i, pghi_open(8, 8, 64, 16, wb_gamma, wb_tol_hi, wb_tol_lo))
-  }
-  assert_true(hs.unsafe_get(max_jobs - 1) >= 1)
-  assert_eq(pghi_open(8, 8, 64, 16, wb_gamma, wb_tol_hi, wb_tol_lo), 0)
-  pghi_close(hs.unsafe_get(0))
-  let again = pghi_open(8, 8, 64, 16, wb_gamma, wb_tol_hi, wb_tol_lo)
-  assert_true(again >= 1)
-  pghi_close(again)
-  for i = 1; i < max_jobs; i = i + 1 {
-    pghi_close(hs.unsafe_get(i))
-  }
-  assert_eq(job_live_count(), 0)
 }
 
 ///|

@@ -4,29 +4,36 @@
   box-sizing: border-box;
 }
 
+body,
 h1,
+h2,
 p {
   margin: 0;
 }
 
+body {
+  background: var(--page);
+  color: var(--ink);
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+}
+
 button,
 input,
-label {
+select {
   font: inherit;
 }
 
-html,
-body,
-#root {
+fieldset {
+  min-width: 0;
   margin: 0;
-  height: 100vh;
-  height: 100dvh;
-  overflow: hidden;
-  overscroll-behavior: none;
+  padding: 0;
+  border: 0;
 }
 
 #root > noscript {
   display: grid;
+  min-height: 100dvh;
   place-items: center;
-  height: 100%;
+  padding: 1rem;
 }

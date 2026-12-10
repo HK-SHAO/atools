@@ -1,6 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { RAMP } from "./palette";
-import { indexedPng, isPng, readIndexedRamp, readMeta, withMeta } from "./png";
+import { indexedPng, isPng, readIndexedRamp, readMeta, readRgbaPng, rgbaPng } from "./png";
 
 const SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 
@@ -44,20 +44,13 @@ describe("png metadata chunk", () => {
     expect(isPng(Uint8Array.from([1, 2, 3, 4]))).toBe(false);
   });
 
-  test("round trips a text chunk without breaking the file", () => {
-    const text = "[1,44100,1,2048,1024,130,1025,132300]";
-    const out = withMeta(plain, text);
+  test("round trips a text chunk without breaking the file", async () => {
+    const text = "[4,8000,256,64,1,2,24,0,0,1]";
+    const out = await rgbaPng(new Uint8ClampedArray(8), 1, 2, text);
     expect(isPng(out)).toBe(true);
-    expect(walk(out).map(c => c.type)).toEqual(["IHDR", "tEXt", "IEND"]);
+    expect(walk(out).map(c => c.type)).toEqual(["IHDR", "tEXt", "IDAT", "IEND"]);
     expect(walk(out).every(c => c.ok)).toBe(true);
     expect(readMeta(out)).toBe(text);
-    expect(out.length).toBe(plain.length + 12 + 8 + 1 + text.length);
-  });
-
-  test("keeps bytes around the injection point intact", () => {
-    const out = withMeta(plain, "x");
-    expect(out.subarray(0, 33)).toEqual(plain.subarray(0, 33));
-    expect(out.subarray(out.length - IEND.length)).toEqual(plain.subarray(33));
   });
 
   test("returns null when absent", () => {
@@ -65,10 +58,22 @@ describe("png metadata chunk", () => {
     expect(readMeta(Uint8Array.from([1, 2, 3]))).toBeNull();
   });
 
-  test("rejects corrupt metadata CRC and malformed PNG structure", () => {
-    const good = withMeta(plain, "trusted");
+  test("duplicate or oversized ancillary metadata leaves the pixels readable", async () => {
+    const pixels = Uint8ClampedArray.of(32, 64, 90, 255);
+    const good = await rgbaPng(pixels, 1, 1, "first");
+    const extra = chunk("tEXt", [...new TextEncoder().encode("spectrum\0second")]);
+    const duplicate = Uint8Array.from([...good.subarray(0, 33), ...extra, ...good.subarray(33)]);
+    const oversized = await rgbaPng(pixels, 1, 1, "x".repeat(1025));
+    for (const png of [duplicate, oversized]) {
+      expect(readMeta(png)).toBeNull();
+      expect(await readRgbaPng(png)).toEqual(pixels);
+    }
+  });
+
+  test("rejects corrupt metadata CRC and malformed PNG structure", async () => {
+    const good = await rgbaPng(new Uint8ClampedArray(8), 1, 2, "trusted");
     const corrupt = good.slice();
-    const corruptAt = corrupt.length - IEND.length - 1;
+    const corruptAt = 33 + 8 + "spectrum\0trusted".length;
     corrupt[corruptAt] = corrupt[corruptAt]! ^ 1;
     expect(readMeta(corrupt)).toBeNull();
 

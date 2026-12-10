@@ -1,10 +1,11 @@
 import type { Samples } from "./arrays";
 import { t } from "./i18n.ts";
 import { SR_MIN, SR_MAX, dbSpanOf, hopOf, sourceSr, srLabel, stepsOf, winOf, type Encode } from "./params.ts";
-import { TUNE, phaseFromMagnitude } from "./phase.ts";
+import { angleCode, magnitudeCode, magnitudeDb, precisionDecoder, type Precision } from "./precision.ts";
+import { TUNE, type PhaseAnchor } from "./phase.ts";
 import { resampledLength } from "./resample.ts";
-import { rtisiLa } from "./rtisi.ts";
-import { Frames, coverFloor, coverage, olaFromPhase, padOf, uncovered } from "./stft.ts";
+import { rtisiLa, type Band } from "./rtisi.ts";
+import { Frames, overlapGain, padOf, uncovered } from "./stft.ts";
 
 export const BANDS = 2;
 
@@ -21,15 +22,18 @@ export const DEFAULT_SR = 44100;
 export const maxFramesFor = (bins: number, bands = 1): number =>
   Math.min(MAX_FRAMES, Math.floor(MAX_PIXELS / (bins * bands)));
 
+export const fitImageFrames = (frames: number, bins: number, hop: number, exact: boolean): number =>
+  Math.max(1, Math.min(frames, maxFramesFor(bins, exact ? BANDS : 1), Math.floor(MAX_SAMPLES / hop)));
+
 const DB_MIN = -120;
 const DB_MAX = 0;
 const DB_SPAN = DB_MAX - DB_MIN;
 const DB_TO_LIN = Math.LN10 / 20;
 
 const SLICE_MS = 12;
-
-const GL_BUDGET_MS = 2600;
-const GL_MIN_ITERS = 8;
+const COMPACT_DB_MIN = -224;
+const COMPACT_POWER_FLOOR = 10 ** (COMPACT_DB_MIN / 10);
+const COMPACT_DB_STEP = 232 / 65535;
 
 export class Aborted extends Error {
   constructor() {
@@ -52,6 +56,7 @@ export interface Meta {
   ref: number;
 
   exact: boolean;
+  precision?: true;
 }
 
 export interface Spectrum {
@@ -62,6 +67,7 @@ export interface Spectrum {
 
   phaseW?: Uint8Array | null;
   phaseWeak?: boolean;
+  precision?: Precision;
 
   meta: Meta;
 }
@@ -69,7 +75,7 @@ export interface Spectrum {
 // Exact, with phase data complete and trustworthy: synthesis reads the phase directly and nothing
 // needs rebuilding (the "Rebuild phase" button is shown under the same condition).
 export const hasStrongPhase = (s: Spectrum): boolean =>
-  !!(s.meta.exact && s.phaseCos && s.phaseSin && !s.phaseWeak);
+  !!(s.meta.exact && (s.precision || (s.phaseCos && s.phaseSin && !s.phaseWeak)));
 
 interface Shape {
   win: number;
@@ -200,26 +206,23 @@ export function fitEncode(
   };
 }
 
-const clampByte = (v: number): number => (v < 0 ? 0 : v > 255 ? 255 : v | 0);
-
-const magToLevel = (db: number): number => clampByte(Math.round(((db - DB_MIN) / DB_SPAN) * 255));
 const levelToMagDb = (level: number): number => DB_MIN + (level / 255) * DB_SPAN;
 
+const referenceDb = (ref: number): number => Math.min(240, Math.max(-900, ref));
+
 function levelToDb(level: number, meta: Meta): number {
+  if (meta.precision) return referenceDb(meta.ref) + magnitudeDb(Math.max(1, (level << 8) + 128));
   if (meta.exact) return levelToMagDb(level);
   const bits = Math.max(1, meta.bits);
   const steps = stepsOf(bits);
   const q = Math.round((level * steps) / 255);
-  return meta.ref - dbSpanOf(bits) + (q / steps) * dbSpanOf(bits);
+  return referenceDb(meta.ref) - dbSpanOf(bits) + (q / steps) * dbSpanOf(bits);
 }
 
-function quantize(mag: number, scale: number, floorDb: number, span: number, steps: number): number {
-  if (mag <= 0) return 0;
-  const db = 20 * Math.log10(mag / scale);
-  const q = Math.round(((db - floorDb) / span) * steps);
-  if (q <= 0) return 0;
-  if (q >= steps) return 255;
-  return Math.round((q * 255) / steps);
+function peakOf(pcm: Samples): number {
+  let peak = 0;
+  for (let i = 0; i < pcm.length; i++) peak = Math.max(peak, Math.abs(pcm[i]!));
+  return peak;
 }
 
 export async function encode(
@@ -230,85 +233,131 @@ export async function encode(
   onProgress?: (p: number) => void,
 ): Promise<Spectrum> {
   const { win, hop, frames, bins, samples } = shapeFor(enc, sr, pcm.length);
+  const exact = enc.mode === "exact";
+  const inputPeak = peakOf(pcm);
+  const ref = inputPeak > 0 ? referenceDb(Math.round(200 * Math.log10(inputPeak)) / 10) : 0;
+  const scale = (win / 4) * Math.exp(ref * DB_TO_LIN);
+  const scale2 = scale * scale;
+  const cellCount = frames * bins;
+  const levels = new Uint8Array(cellCount);
+  const precision = exact ? { low: new Uint8Array(cellCount), angle: new Uint16Array(cellCount) } : undefined;
+  const bits = exact ? 0 : Math.max(1, enc.bits);
+  const meta: Meta = { sr, win, hop, frames, bins, samples, bits, ref, exact, ...(exact ? { precision: true } : {}) };
+  const spec: Spectrum = { meta, levels, phaseCos: null, phaseSin: null, ...(precision ? { precision } : {}) };
+
+  if (alive && !alive()) throw new Aborted();
+  if (inputPeak === 0) {
+    onProgress?.(1);
+    return spec;
+  }
+
+  const mags = exact ? null : new Uint16Array(cellCount);
   const core = new Frames(win);
   try {
-    const x = padOf(pcm, win);
-
-    const meta: Meta = { sr, win, hop, frames, bins, samples, bits: 0, ref: 0, exact: false };
-    const scale = win / 4;
-    let next = 0;
-
-    if (enc.mode === "exact") {
-      meta.exact = true;
-      const levels = new Uint8Array(frames * bins);
-      const phaseCos = new Uint8Array(frames * bins);
-      const phaseSin = new Uint8Array(frames * bins);
-
-      let { re, im } = core.data();
-      for (let f = 0; f < frames; f++) {
-        core.analyse(x, f * hop);
-        const base = f * bins;
-        for (let b = 0; b < bins; b++) {
-          const r = re[b]!;
-          const c = im[b]!;
-          const h = Math.sqrt(r * r + c * c);
-          levels[base + b] = magToLevel(20 * Math.log10(h / scale));
-          phaseCos[base + b] = h > 0 ? clampByte(Math.round(((r / h) * 0.5 + 0.5) * 255)) : 255;
-          phaseSin[base + b] = h > 0 ? clampByte(Math.round(((c / h) * 0.5 + 0.5) * 255)) : 128;
-        }
-        if (Date.now() >= next) {
-          if (alive && !alive()) throw new Aborted();
-          onProgress?.((f + 1) / frames);
-          await yieldNow();
-          ({ re, im } = core.data());
-          next = Date.now() + SLICE_MS;
-        }
-      }
-      return { meta, levels, phaseCos, phaseSin };
-    }
-
-    const bits = Math.max(1, enc.bits);
-    const span = dbSpanOf(bits);
-    const steps = stepsOf(bits);
-    meta.bits = bits;
-
-    {
-      let { re, im } = core.data();
-      let peak = 0;
-      const stride = Math.max(1, Math.floor(frames / 240));
-      for (let f = 0; f < frames; f += stride) {
-        core.analyse(x, f * hop);
-        for (let b = 0; b < bins; b++) {
-          const r = re[b]!;
-          const c = im[b]!;
-          const m = Math.sqrt(r * r + c * c);
-          if (m > peak) peak = m;
-        }
-      }
-      meta.ref = peak > 0 ? 20 * Math.log10(peak / scale) + 1 : 0;
-    }
-    const floorDb = meta.ref - span;
-
-    const levels = new Uint8Array(frames * bins);
+    let peak = 0;
+    let next = Date.now() + SLICE_MS;
     let { re, im } = core.data();
     for (let f = 0; f < frames; f++) {
-      core.analyse(x, f * hop);
+      core.analyse(pcm, f * hop - win / 2);
       const base = f * bins;
-      for (let b = 0; b < bins; b++) {
-        const r = re[b]!;
-        const c = im[b]!;
-        levels[base + b] = quantize(Math.sqrt(r * r + c * c), scale, floorDb, span, steps);
+      if (precision) {
+        for (let b = 0; b < bins; b++) {
+          const r = re[b]!;
+          const c = im[b]!;
+          const code = magnitudeCode((r * r + c * c) / scale2);
+          if (!code) continue;
+          const i = base + b;
+          levels[i] = code >>> 8;
+          precision.low[i] = code;
+          precision.angle[i] = angleCode(r, c);
+        }
+      } else if (mags) {
+        for (let b = 0; b < bins; b++) {
+          const r = re[b]!;
+          const c = im[b]!;
+          const power = (r * r + c * c) / scale2;
+          if (power > peak) peak = power;
+          if (!(power >= COMPACT_POWER_FLOOR)) continue;
+          const db = 10 * Math.log10(power);
+          mags[base + b] = Math.min(65535, Math.round((db - COMPACT_DB_MIN) / COMPACT_DB_STEP));
+        }
       }
-      if (Date.now() >= next) {
+      if ((f & 15) === 15 && Date.now() >= next) {
         if (alive && !alive()) throw new Aborted();
         onProgress?.((f + 1) / frames);
-        await yieldNow();
-        ({ re, im } = core.data());
+        if (alive) await yieldNow();
+        if (alive || onProgress) ({ re, im } = core.data());
         next = Date.now() + SLICE_MS;
       }
     }
 
-    return { meta, levels, phaseCos: null, phaseSin: null };
+    if (mags) {
+      meta.ref = Number.isFinite(peak) && peak > 0
+        ? Math.round((10 * Math.log10(peak) + ref + 1) * 10) / 10 : 0;
+      const steps = stepsOf(bits);
+      const span = dbSpanOf(bits);
+      const gain = COMPACT_DB_STEP * steps / span;
+      const bias = (COMPACT_DB_MIN - (meta.ref - span - ref)) * steps / span;
+      for (let i = 0; i < cellCount; i++) {
+        const q = Math.round(mags[i]! * gain + bias);
+        levels[i] = Math.round(Math.max(0, Math.min(steps, q)) * 255 / steps);
+      }
+    }
+    if (alive && !alive()) throw new Aborted();
+    onProgress?.(1);
+    return spec;
+  } finally {
+    core.close();
+  }
+}
+
+async function synthesisePrecise(
+  { meta, levels }: Spectrum,
+  { low, angle }: Precision,
+  alive?: () => boolean,
+  onProgress?: (p: number) => void,
+): Promise<Samples> {
+  const { win, hop, frames, bins, samples } = meta;
+  const output = new Float32Array(samples);
+  if (alive && !alive()) throw new Aborted();
+  if (!levels.some(Boolean) && !low.some(Boolean)) {
+    onProgress?.(1);
+    return output;
+  }
+  const { magnitude, cos, sin } = precisionDecoder();
+  const scale = (win / 4) * Math.exp(referenceDb(meta.ref) * DB_TO_LIN);
+  const core = new Frames(win);
+  try {
+    let { re, im } = core.data();
+    let next = Date.now() + SLICE_MS;
+    for (let f = 0; f < frames; f++) {
+      const base = f * bins;
+      for (let b = 0; b < bins; b++) {
+        const i = base + b;
+        const m = magnitude[(levels[i]! << 8) | low[i]!]! * scale;
+        const a = angle[i]!;
+        re[b] = m * cos[a]!;
+        im[b] = m * sin[a]!;
+      }
+      core.add(output, f * hop - win / 2, bins);
+      if ((f & 15) === 15 && Date.now() >= next) {
+        if (alive && !alive()) throw new Aborted();
+        onProgress?.((f + 1) / frames);
+        if (alive) await yieldNow();
+        if (alive || onProgress) ({ re, im } = core.data());
+        next = Date.now() + SLICE_MS;
+      }
+    }
+    if (alive && !alive()) throw new Aborted();
+    onProgress?.(1);
+    const gain = overlapGain(win, hop, frames, samples + win / 2, 1e-12);
+    const half = win / 2;
+    const first = hop * 4 === win ? Math.min(samples, win - hop - half) : samples;
+    const last = Math.min(samples, Math.max(first, frames * hop - half));
+    for (let i = 0; i < first; i++) output[i] = output[i]! * gain(i + half);
+    for (let i = first; i < last; i++) output[i] = output[i]! * (2 / 3);
+    for (let i = last; i < samples; i++) output[i] = output[i]! * gain(i + half);
+    return output;
   } finally {
     core.close();
   }
@@ -319,7 +368,8 @@ async function synthesiseExact(
   alive?: () => boolean,
   onProgress?: (p: number) => void,
 ): Promise<Samples> {
-  const { meta, levels, phaseCos, phaseSin } = spec;
+  const { meta, levels, phaseCos, phaseSin, precision } = spec;
+  if (precision) return synthesisePrecise(spec, precision, alive, onProgress);
   if (!phaseCos || !phaseSin) return invert(spec, alive, onProgress);
   const { win, hop, bins, frames, samples } = meta;
   const core = new Frames(win);
@@ -327,6 +377,9 @@ async function synthesiseExact(
     const padded = samples + win;
     const acc = new Float64Array(padded);
     const scale = win / 4;
+    const magnitude = Float64Array.from({ length: 256 }, (_, i) =>
+      i === 0 ? 0 : Math.exp(levelToMagDb(i) * DB_TO_LIN) * scale,
+    );
 
     let next = 0;
     const holdC = new Float64Array(bins).fill(1);
@@ -335,7 +388,7 @@ async function synthesiseExact(
     for (let f = 0; f < frames; f++) {
       const base = f * bins;
       for (let b = 0; b < bins; b++) {
-        const m = Math.exp(levelToMagDb(levels[base + b]!) * DB_TO_LIN) * scale;
+        const m = magnitude[levels[base + b]!]!;
         const cr = (phaseCos[base + b]! - 127.5) / 127.5;
         const cs = (phaseSin[base + b]! - 127.5) / 127.5;
         const h = Math.sqrt(cr * cr + cs * cs);
@@ -353,11 +406,7 @@ async function synthesiseExact(
         re[b] = m * c;
         im[b] = m * s;
       }
-      for (let b = bins; b < core.bins; b++) {
-        re[b] = 0;
-        im[b] = 0;
-      }
-      core.add(acc, f * hop);
+      core.add(acc, f * hop, bins);
       if (Date.now() >= next) {
         if (alive && !alive()) throw new Aborted();
         onProgress?.((f + 1) / frames);
@@ -367,36 +416,26 @@ async function synthesiseExact(
       }
     }
 
-    return uncovered(acc, coverage(win, hop, frames, padded), win / 2, samples);
+    return uncovered(acc, overlapGain(win, hop, frames, padded), win / 2, samples);
   } finally {
     core.close();
   }
 }
 
-function targetOf(spec: Spectrum, scale: number): Float64Array {
-  const { meta, levels } = spec;
-  const out = new Float64Array(meta.frames * meta.bins);
-  for (let i = 0; i < out.length; i++)
-    out[i] = Math.exp(levelToDb(levels[i]!, meta) * DB_TO_LIN) * scale;
-  return out;
-}
-
-type Band = import("./rtisi").Band;
-
 function bandOf(spec: Spectrum, scale: number): Band | null {
   const { meta, levels } = spec;
   const span = dbSpanOf(meta.bits);
-  if (meta.exact || !TUNE.relaxFloor || span >= 80) return null;
+  if (meta.exact || span >= 80) return null;
   if (levels.length < meta.frames * meta.bins) return null;
   const steps = stepsOf(meta.bits);
-  const floorDb = meta.ref - span;
+  const floorDb = referenceDb(meta.ref) - span;
   const lo = new Float64Array(256);
   const hi = new Float64Array(256);
   for (let lv = 0; lv < 256; lv++) {
     const q = Math.round((lv * steps) / 255);
     const c = Math.exp((floorDb + (q / steps) * span) * DB_TO_LIN) * scale;
     lo[lv] = q <= 0 ? 0 : c;
-    hi[lv] = q >= steps ? Infinity : c;
+    hi[lv] = q >= steps ? 2 * c : q === 0 && meta.bits === 2 ? c * 0.1 : c;
   }
   return { levels, lo, hi };
 }
@@ -409,110 +448,142 @@ const fitBand = (band: Band, d: number, i: number): number => {
   return d > hi ? hi : d;
 };
 
-function finish(x: Float64Array, win: number, samples: number): Samples {
+function finish(x: Float64Array, start: number, samples: number, sr: number): Samples {
+  const source = x.subarray(start, start + samples);
   let peak = 0;
-  for (let i = 0; i < samples; i++) {
-    const v = Math.abs(x[win / 2 + i]!);
-    if (v > peak) peak = v;
-  }
-  const gain = peak > 0.99 ? 0.99 / peak : 1;
-  const fade = Math.min(samples, Math.max(64, Math.floor(win / 4)));
+  for (const v of source) peak = Math.max(peak, Math.abs(v));
   const out = new Float32Array(samples);
-  for (let i = 0; i < samples; i++) {
-    let g = 1;
-    if (i < fade) g *= Math.sin((Math.PI / 2) * (i / fade));
-    else if (i > samples - fade) g *= Math.sin((Math.PI / 2) * ((samples - i) / fade));
-    out[i] = x[win / 2 + i]! * gain * g;
+  if (!Number.isFinite(peak)) return out;
+  if (peak > 0.99) {
+    const gain = 0.99 / peak;
+    for (let i = 0; i < samples; i++) out[i] = source[i]! * gain;
+  } else {
+    out.set(source);
+  }
+  const fade = Math.min(Math.floor(samples / 16), Math.floor(sr * 0.005));
+  if (fade >= 2) {
+    for (let i = 0; i < fade; i++) {
+      const taper = Math.sin((Math.PI / 2) * (i / fade));
+      const tail = samples - 1 - i;
+      out[i] = out[i]! * taper;
+      out[tail] = out[tail]! * taper;
+    }
   }
   return out;
 }
 
-interface Anchor {
-  cos: Uint8Array;
-  sin: Uint8Array;
-  w: Uint8Array;
-}
-
 async function glRefine(
   x: Float64Array,
-  target: Float64Array,
+  magnitude: Float64Array,
   spec: Spectrum,
   iters: number,
   alive?: () => boolean,
   onProgress?: (p: number) => void,
-  budgetMs: number = GL_BUDGET_MS,
-  anchor?: Anchor | null,
+  anchor?: PhaseAnchor | null,
   band?: Band | null,
 ): Promise<void> {
-  const { meta } = spec;
+  const { meta, levels } = spec;
   const { win, hop, bins, frames, samples } = meta;
   const core = new Frames(win);
   try {
-    const full = core.bins;
     const padded = samples + win;
     const acc = new Float64Array(padded);
-    const prevRe = new Float32Array(frames * full);
-    const prevIm = new Float32Array(frames * full);
+    const previous = iters > 1 ? new Float32Array(padded) : null;
 
-    const cover = coverage(win, hop, frames, padded);
-    const floor = coverFloor(cover);
+    const gain = overlapGain(win, hop, frames, padded);
 
-    const deadline = Date.now() + budgetMs;
     let next = 0;
     let { re, im } = core.data();
 
     for (let it = 0; it < iters; it++) {
-      acc.fill(0);
+      let writtenUntil = 0;
       for (let f = 0; f < frames; f++) {
         const base = f * bins;
-        const at = f * full;
-        core.analyse(x, f * hop);
-        for (let b = 0; b < full; b++) {
+        const start = f * hop;
+        core.analyse(x, start);
+        for (let b = 0; b < bins; b++) {
           const cr = re[b]!;
           const ci = im[b]!;
           const d = Math.sqrt(cr * cr + ci * ci) || 1e-30;
-          const m = b >= bins ? 0 : band ? fitBand(band, d, base + b) : target[base + b]!;
+          const i = base + b;
+          const m = band ? fitBand(band, d, i) : magnitude[levels[i]!]!;
           let pr = (cr / d) * m;
           let pi = (ci / d) * m;
 
-          if (anchor && b < bins) {
-            const wv = (anchor.w[base + b]! / 255) * TUNE.anchorLambda;
+          if (anchor) {
+            const wv = anchor.w[i]! * (TUNE.anchorLambda / 255);
             if (wv > 0.01) {
-              const ar = ((anchor.cos[base + b]! - 127.5) / 127.5) * m;
-              const ai = ((anchor.sin[base + b]! - 127.5) / 127.5) * m;
-              const ah = Math.sqrt(ar * ar + ai * ai) || 1e-30;
-              pr += wv * ((ar / ah) * m - pr);
-              pi += wv * ((ai / ah) * m - pi);
+              const ar = anchor.cos[i]! - 127.5;
+              const ai = anchor.sin[i]! - 127.5;
+              const ah = Math.sqrt(ar * ar + ai * ai);
+              if (ah > 127.5 * TUNE.deadZone) {
+                pr += wv * ((ar / ah) * m - pr);
+                pi += wv * ((ai / ah) * m - pi);
+              }
             }
           }
 
-          let nr = pr;
-          let ni = pi;
-          if (it > 0) {
-            nr += TUNE.momentum * (pr - prevRe[at + b]!);
-            ni += TUNE.momentum * (pi - prevIm[at + b]!);
-          }
-          prevRe[at + b] = pr;
-          prevIm[at + b] = pi;
-          re[b] = nr;
-          im[b] = ni;
+          re[b] = pr;
+          im[b] = pi;
         }
-        core.add(acc, f * hop);
+        core.add(acc, start, bins, writtenUntil);
+        writtenUntil = start + win;
+        if (alive && (f & 31) === 31 && Date.now() >= next) {
+          onProgress?.((it + (f + 1) / (frames + 1)) / iters);
+          await yieldNow();
+          if (!alive()) throw new Aborted();
+          ({ re, im } = core.data());
+          next = Date.now() + SLICE_MS;
+        }
       }
-      for (let i = 0; i < padded; i++) x[i] = cover[i]! > floor ? acc[i]! / cover[i]! : 0;
+      for (let i = 0; i < padded; i++) {
+        const y = acc[i]! * gain(i);
+        x[i] = it > 0 && previous ? y + TUNE.momentum * (y - previous[i]!) : y;
+        if (previous) previous[i] = y;
+      }
 
       onProgress?.((it + 1) / iters);
+      if (alive && !alive()) throw new Aborted();
       if (Date.now() >= next) {
-        if (alive && !alive()) throw new Aborted();
         await yieldNow();
-        ({ re, im } = core.data());
+        if (alive && !alive()) throw new Aborted();
         next = Date.now() + SLICE_MS;
       }
-      if (it + 1 >= GL_MIN_ITERS && Date.now() > deadline) break;
+      ({ re, im } = core.data());
     }
   } finally {
     core.close();
   }
+}
+
+function restoreMagnitude(
+  spec: Spectrum,
+  magnitude: Float64Array,
+  band: Band | null,
+  anchor: PhaseAnchor | null,
+  fine: boolean,
+  alive?: () => boolean,
+  onProgress?: (p: number) => void,
+): Promise<Float64Array> {
+  const { meta, levels } = spec;
+  const { frames, bins, win, hop, samples } = meta;
+  let next = 0;
+  const end = fine ? 0.55 : 1;
+  return rtisiLa({ levels, lut: magnitude }, frames, bins, win, hop, samples, {
+    iters: fine ? TUNE.fine.rtisiIters : TUNE.rtisiIters,
+    budget: fine ? TUNE.fine.rtisiBudget : TUNE.rtisiBudget,
+    seed: { anchor },
+    band,
+    tick: (m, total) => {
+      if (Date.now() < next) return;
+      if (alive && !alive()) throw new Aborted();
+      onProgress?.((m / total) * end);
+      return (async () => {
+        await yieldNow();
+        next = Date.now() + SLICE_MS;
+      })();
+    },
+  });
 }
 
 async function invert(
@@ -521,58 +592,30 @@ async function invert(
   onProgress?: (p: number) => void,
   fine = false,
 ): Promise<Samples> {
-  const { meta } = spec;
-  const { win, hop, bins, frames, samples } = meta;
+  const { meta, levels, phaseCos, phaseSin, phaseW } = spec;
+  const { win, sr, frames, samples } = meta;
+  if (alive && !alive()) throw new Aborted();
+  if (!levels.some(Boolean)) {
+    onProgress?.(1);
+    return new Float32Array(samples);
+  }
   const scale = win / 4;
-  const target = targetOf(spec, scale);
+  const magnitude = Float64Array.from({ length: 256 }, (_, i) =>
+    Math.exp(levelToDb(i, meta) * DB_TO_LIN) * scale,
+  );
   const band = bandOf(spec, scale);
-
-  const warm = TUNE.pghi ? phaseFromMagnitude(target, frames, bins, win, hop) : null;
-  const anchor: Anchor | null =
-    fine && spec.phaseCos && spec.phaseSin && spec.phaseW
-      ? { cos: spec.phaseCos, sin: spec.phaseSin, w: spec.phaseW }
-      : null;
-  let next = 0;
-  const y = TUNE.rtisi
-    ? await rtisiLa(target, frames, bins, win, hop, samples, {
-        iters: fine ? TUNE.fine.rtisiIters : TUNE.rtisiIters,
-        budget: fine ? TUNE.fine.rtisiBudget : TUNE.rtisiBudget,
-        warm,
-        band,
-        tick: (m, total) => {
-          if (Date.now() < next) return;
-          if (alive && !alive()) throw new Aborted();
-          onProgress?.(m / total);
-          return (async () => {
-            await yieldNow();
-            next = Date.now() + SLICE_MS;
-          })();
-        },
-      })
-    : olaFromPhase(
-        target,
-        warm ?? new Float64Array(frames * bins),
-        frames,
-        bins,
-        win,
-        hop,
-        samples,
-      );
-
+  const anchor = phaseCos && phaseSin && phaseW ? { cos: phaseCos, sin: phaseSin, w: phaseW } : null;
+  const y = await restoreMagnitude(spec, magnitude, band, anchor, fine, alive, onProgress);
+  if (alive && !alive()) throw new Aborted();
+  if (!fine) {
+    onProgress?.(1);
+    return finish(y, 0, samples, sr);
+  }
   const x = padOf(y, win);
-  if (fine || TUNE.rtisiGl > 0)
-    await glRefine(
-      x,
-      target,
-      spec,
-      fine ? TUNE.fine.glIters : TUNE.rtisiGl,
-      alive,
-      onProgress,
-      fine ? TUNE.fine.glBudgetMs : undefined,
-      anchor,
-      band,
-    );
-  return finish(x, win, samples);
+  const cells = frames * (win / 2 + 1);
+  const iters = Math.min(TUNE.fine.glIters, Math.max(1, Math.floor(TUNE.fine.glCells / cells)));
+  await glRefine(x, magnitude, spec, iters, alive, p => onProgress?.(0.55 + 0.45 * p), anchor, band);
+  return finish(x, win / 2, samples, sr);
 }
 
 type Quality = "fast" | "fine";
@@ -583,8 +626,7 @@ export async function synthesise(
   onProgress?: (p: number) => void,
   quality: Quality = "fast",
 ): Promise<Samples> {
-  const { meta, phaseCos, phaseSin } = spec;
-  if (meta.exact && phaseCos && phaseSin && !spec.phaseWeak && quality !== "fine")
+  if (hasStrongPhase(spec))
     return synthesiseExact(spec, alive, onProgress);
   return invert(spec, alive, onProgress, quality === "fine");
 }
@@ -601,6 +643,6 @@ export function paramsForImage(
   const win = pow2(2 * (clamped - 1));
   const bins = Math.min(clamped, win / 2 + 1);
   const hop = Math.max(1, Math.round(win / 4));
-  const count = Math.max(1, Math.min(frames, maxFramesFor(bins, exact ? BANDS : 1)));
+  const count = fitImageFrames(frames, bins, hop, exact);
   return { sr, win, hop, frames: count, bins, samples: count * hop, bits, ref, exact };
 }

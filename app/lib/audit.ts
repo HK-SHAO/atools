@@ -1,85 +1,83 @@
-import type { Samples } from "./arrays";
-import { downloadName } from "./container";
-import { imageToSpectrum } from "./image";
-import { compare, levelGap } from "./metric";
-import { Aborted, hasStrongPhase, synthesise, type Meta, type Spectrum } from "./spectrum";
+import type { Samples } from "./arrays.ts";
+import { downloadName } from "./container.ts";
+import { imageToSpectrum } from "./image.ts";
+import { compare, spectralDistance } from "./metric.ts";
+import { Aborted, synthesise, type Meta, type Spectrum } from "./spectrum.ts";
 
 export type LossKind = "original" | "lossy" | "half";
 
 export interface LossRow {
   kind: LossKind;
-  snr: number;
-  corr: number;
+  snr: number | null;
+  corr: number | null;
   lsd: number;
-  level: number;
-  bytes: number;
+  identical: boolean;
 }
 
-// Only the "original" case may reuse ready-made fine audio, and only when the spectrum read back
-// matches the encoded one field for field (then synthesise(back) and the cached audio are the same
-// result); any field that disagrees is worth recomputing.
+function equal(a?: Uint8Array | Uint16Array | null, b?: Uint8Array | Uint16Array | null): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
 export function sameSpectrum(a: Spectrum, b: Spectrum): boolean {
-  const meta = (m: Meta): string =>
-    [m.sr, m.win, m.hop, m.frames, m.bins, m.samples, m.bits, m.ref, m.exact].join("/");
-  const bytes = (p?: Uint8Array | null, q?: Uint8Array | null): boolean =>
-    p === q || (!!p && !!q && p.length === q.length && p.every((v, i) => v === q[i]));
-  return (
-    meta(a.meta) === meta(b.meta) &&
-    a.phaseWeak === b.phaseWeak &&
-    bytes(a.phaseCos, b.phaseCos) &&
-    bytes(a.phaseSin, b.phaseSin) &&
-    bytes(a.phaseW, b.phaseW) &&
-    levelGap(a, b) === 0
-  );
+  const keys = Object.keys(a.meta) as (keyof Meta)[];
+  return keys.length === Object.keys(b.meta).length &&
+    keys.every(key => a.meta[key] === b.meta[key]) &&
+    (a.phaseWeak ?? false) === (b.phaseWeak ?? false) &&
+    equal(a.levels, b.levels) &&
+    equal(a.phaseCos, b.phaseCos) &&
+    equal(a.phaseSin, b.phaseSin) &&
+    equal(a.phaseW, b.phaseW) &&
+    equal(a.precision?.low, b.precision?.low) &&
+    equal(a.precision?.angle, b.precision?.angle);
 }
 
-async function recode(blob: Blob, mode: "jpeg" | "half"): Promise<Blob> {
+async function recode(blob: Blob, mode: "jpeg" | "half"): Promise<Blob | null> {
   const bitmap = await createImageBitmap(blob, { colorSpaceConversion: "none" });
-  const scale = mode === "half" ? 0.5 : 1;
-  const w = Math.max(1, Math.round(bitmap.width * scale));
-  const h = Math.max(1, Math.round(bitmap.height * scale));
-  const canvas = new OffscreenCanvas(w, h);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) {
-    bitmap.close();
-    return blob;
+  let canvas: OffscreenCanvas | undefined;
+  try {
+    try {
+      const scale = mode === "half" ? 0.5 : 1;
+      const w = Math.max(1, Math.round(bitmap.width * scale));
+      const h = Math.max(1, Math.round(bitmap.height * scale));
+      canvas = new OffscreenCanvas(w, h);
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Could not create a canvas");
+      ctx.drawImage(bitmap, 0, 0, w, h);
+    } finally {
+      bitmap.close();
+    }
+    const type = mode === "jpeg" ? "image/jpeg" : "image/png";
+    const output = await canvas.convertToBlob({ type, quality: mode === "jpeg" ? 0.72 : undefined });
+    return output.type === type ? output : null;
+  } finally {
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
   }
-  ctx.drawImage(bitmap, 0, 0, w, h);
-  bitmap.close();
-  const out = await canvas.convertToBlob(
-    mode === "jpeg" ? { type: "image/jpeg", quality: 0.72 } : { type: "image/png" },
-  );
-  canvas.width = 0;
-  canvas.height = 0;
-  return out;
 }
 
-// Score one case: compare the spectrum read back from an image against the reference. Exported for
-// tests (imageToSpectrum needs the browser canvas API, so bun cannot cover it end to end; the ui
-// gate does).
 export async function evaluateRow(
   ref: Samples,
   spec: Spectrum,
   back: Spectrum,
   reuse: Samples | null,
-  strongPhase: boolean,
   alive?: () => boolean,
   report?: (p: number) => void,
-): Promise<Omit<LossRow, "kind" | "bytes">> {
-  // Same standard as playback: exact images with strong phase take the precise
-  // read-the-phase path (fine rendering is unavailable there); everything else
-  // (compact, weak phase) goes through fine synthesis.
-  const hit = reuse !== null && sameSpectrum(spec, back);
-  const y = hit
-    ? reuse
-    : await synthesise(back, alive, report, strongPhase ? "fast" : "fine");
+): Promise<Omit<LossRow, "kind">> {
+  const identical = sameSpectrum(spec, back);
+  const y = identical && reuse ? reuse : await synthesise(back, alive, report);
   if (alive && !alive()) throw new Aborted();
-  const m = compare(ref, y);
+  const m = spec.meta.exact ? compare(ref, y, !identical) : null;
+  const lsd = m?.lsd ?? spectralDistance(ref, y).lsd;
   return {
-    snr: Math.round(m.snr * 10) / 10,
-    corr: Math.round(m.corr * 1000) / 1000,
-    lsd: Math.round(m.lsd * 10) / 10,
-    level: levelGap(spec, back),
+    snr: m ? Math.round(m.snr * 10) / 10 : null,
+    corr: m ? Math.round(m.corr * 1000) / 1000 : null,
+    lsd: Math.round(lsd * 10) / 10,
+    identical,
   };
 }
 
@@ -90,14 +88,13 @@ async function one(
   blob: Blob,
   fileName: string,
   reuse: Samples | null,
-  strongPhase: boolean,
   alive?: () => boolean,
   report?: (p: number) => void,
 ): Promise<LossRow> {
   const back = (await imageToSpectrum(blob, fileName)).spec;
   if (alive && !alive()) throw new Aborted();
-  const row = await evaluateRow(ref, spec, back, reuse, strongPhase, alive, report);
-  return { ...row, kind, bytes: blob.size };
+  const row = await evaluateRow(ref, spec, back, reuse, alive, report);
+  return { ...row, kind };
 }
 
 export async function audit(
@@ -110,23 +107,17 @@ export async function audit(
   cached?: Samples | null,
 ): Promise<LossRow[]> {
   const own = downloadName(name, spec.meta);
-  const strongPhase = hasStrongPhase(spec);
   const canRecode =
     typeof createImageBitmap === "function" && typeof OffscreenCanvas !== "undefined";
-  const cases: [LossKind, Blob, string][] = [["original", png, own]];
-  if (canRecode)
-    for (const [kind, mode] of [
-      ["lossy", "jpeg"],
-      ["half", "half"],
-    ] as const) {
-      const blob = await recode(png, mode);
-      if (alive && !alive()) throw new Aborted();
-      cases.push([kind, blob, mode === "jpeg" ? `${own.replace(/\.png$/i, "")}.jpg` : own]);
-    }
+  const cases: LossKind[] = canRecode ? ["original", "lossy", "half"] : ["original"];
 
   const out: LossRow[] = [];
-  for (const [i, [kind, blob, fileName]] of cases.entries()) {
+  for (const [i, kind] of cases.entries()) {
     onProgress?.(i / cases.length);
+    const blob = kind === "original" ? png : await recode(png, kind === "lossy" ? "jpeg" : "half").catch(() => null);
+    if (alive && !alive()) throw new Aborted();
+    if (!blob) continue;
+    const fileName = kind === "lossy" ? own.replace(/\.png$/i, ".jpg") : own;
     out.push(
       await one(
         kind,
@@ -135,7 +126,6 @@ export async function audit(
         blob,
         fileName,
         i === 0 ? (cached ?? null) : null,
-        strongPhase,
         alive,
         p => onProgress?.((i + p) / cases.length),
       ),

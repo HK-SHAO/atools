@@ -1,7 +1,6 @@
-import kernelWasm from "../../moon/_build/wasm/release/build/dsp.wasm";
 import { FINENESS } from "./params.ts";
 
-const kernelUrl = (): string => new URL(kernelWasm, import.meta.url).href;
+type KernelSource = string | ArrayBuffer | Uint8Array;
 
 interface Kernel {
   memory: WebAssembly.Memory;
@@ -12,9 +11,6 @@ interface Kernel {
   dsp_probe_want(which: number): number;
 
   dsp_plan(win: number): number;
-  dsp_plan_rev(plan: number): number;
-  dsp_plan_cos(plan: number): number;
-  dsp_plan_sin(plan: number): number;
   dsp_plan_hann(plan: number): number;
 
   dsp_slot_open(win: number): number;
@@ -23,10 +19,6 @@ interface Kernel {
   dsp_slot_words(slot: number): number;
   dsp_fft(slot: number): void;
   dsp_real_ifft(slot: number, bins: number): number;
-
-  dsp_pair_off(slot: number, which: number): number;
-  dsp_pair_half(slot: number): number;
-  dsp_pair_size(slot: number): number;
 
   dsp_job_open(words: number, bytes: number): number;
   dsp_job_close(handle: number): void;
@@ -44,27 +36,15 @@ interface Kernel {
     samples: number,
     iters: number,
     hasWarm: number,
-    hasBand: number,
+    flags: number,
     budget: number,
   ): number;
   dsp_rtisi_off(handle: number, which: number): number;
   dsp_rtisi_levels(handle: number, which: number): number;
+  dsp_rtisi_seed(handle: number, gamma: number, tolHi: number, tolLo: number): number;
   dsp_rtisi_run(handle: number, from: number, to: number): number;
   dsp_rtisi_finish(handle: number): void;
   dsp_rtisi_close(handle: number): void;
-
-  dsp_pghi_open(
-    frames: number,
-    bins: number,
-    win: number,
-    hop: number,
-    gamma: number,
-    tolHi: number,
-    tolLo: number,
-  ): number;
-  dsp_pghi_off(handle: number, which: number): number;
-  dsp_pghi_close(handle: number): void;
-  dsp_pghi_run(handle: number): number;
 
   dsp_stub_rows(): number;
   dsp_stub_sr(index: number): number;
@@ -78,7 +58,7 @@ interface Kernel {
   dsp_stub_decode(handle: number, n: number): number;
 }
 
-export const ABI = 7;
+export const ABI = 9;
 
 const PROBE = 8;
 
@@ -88,17 +68,13 @@ const HOST_B = 40;
 export interface Dsp {
   readonly kernel: Kernel;
   f64(ptr: number, len: number): Float64Array;
-  i32(ptr: number, len: number): Int32Array;
   u8(ptr: number, len: number): Uint8Array;
 }
 
 export interface KernelHost {
   attach(dsp: Dsp | null): void;
   must(): Dsp;
-  start(
-    use: { fft: boolean },
-    source?: string | ArrayBuffer | Uint8Array,
-  ): Promise<Dsp>;
+  start(source: KernelSource): Promise<Dsp>;
   ready(): Promise<void>;
 }
 
@@ -123,14 +99,12 @@ const must = (state: KernelState): Dsp => {
 
 const start = (
   state: KernelState,
-  use: { fft: boolean },
-  source: string | ArrayBuffer | Uint8Array = kernelUrl(),
+  source: KernelSource,
 ): Promise<Dsp> => {
   if (state.started) return state.started;
   const pending = loadDsp(source).then(dsp => {
-    const warmed = prewarm(dsp, use.fft);
-    attach(state, warmed);
-    return warmed;
+    attach(state, dsp);
+    return dsp;
   });
   state.started = pending;
   void pending.catch(() => {
@@ -148,7 +122,7 @@ export const createKernelHost = (): KernelHost => {
   return {
     attach: dsp => attach(state, dsp),
     must: () => must(state),
-    start: (use, source) => start(state, use, source),
+    start: source => start(state, source),
     ready: () => ready(state),
   };
 };
@@ -161,23 +135,23 @@ export const attachKernel = (dsp: Dsp | null): void => {
 
 export const mustKernel = (): Dsp => must(kernel);
 
-export const startKernel = (
-  use: { fft: boolean },
-  source: string | ArrayBuffer | Uint8Array = kernelUrl(),
-): Promise<Dsp> => start(kernel, use, source);
+export const startKernel = (source: KernelSource): Promise<Dsp> => start(kernel, source);
 
 export const kernelReady = (): Promise<void> => ready(kernel);
 
-const toBuffer = async (source: string | ArrayBuffer | Uint8Array): Promise<ArrayBuffer> => {
-  if (typeof source === "string")
-    return (await fetch(source, { credentials: "same-origin" })).arrayBuffer();
+const toBuffer = async (source: KernelSource): Promise<ArrayBuffer> => {
+  if (typeof source === "string") {
+    const response = await fetch(source, { credentials: "same-origin" });
+    if (!response.ok) throw new Error(`Could not load the kernel (${response.status})`);
+    return response.arrayBuffer();
+  }
   if (source instanceof ArrayBuffer) return source;
   const copy = new Uint8Array(source.byteLength);
   copy.set(source);
   return copy.buffer;
 };
 
-export async function loadDsp(source: string | ArrayBuffer | Uint8Array): Promise<Dsp> {
+export async function loadDsp(source: KernelSource): Promise<Dsp> {
   const bytes = await toBuffer(source);
   const { instance } = await WebAssembly.instantiate(bytes, {});
   const k = instance.exports as unknown as Kernel;
@@ -212,16 +186,11 @@ export async function loadDsp(source: string | ArrayBuffer | Uint8Array): Promis
   return {
     kernel: k,
     f64: (ptr, len) => new Float64Array(buffer(), ptr, len),
-    i32: (ptr, len) => new Int32Array(buffer(), ptr, len),
     u8: (ptr, len) => new Uint8Array(buffer(), ptr, len),
   };
 }
 
 export interface Plan {
-  readonly win: number;
-  rev(): Int32Array;
-  cos(): Float64Array;
-  sin(): Float64Array;
   hann(): Float64Array;
 }
 
@@ -230,10 +199,6 @@ export const planOf = (dsp: Dsp, win: number): Plan => {
   const index = k.dsp_plan(win);
   if (index < 0) throw new Error(`The kernel does not accept window length ${win}`);
   return {
-    win,
-    rev: () => dsp.i32(k.dsp_plan_rev(index), win),
-    cos: () => dsp.f64(k.dsp_plan_cos(index), win / 2),
-    sin: () => dsp.f64(k.dsp_plan_sin(index), win / 2),
     hann: () => dsp.f64(k.dsp_plan_hann(index), win),
   };
 };
@@ -242,7 +207,6 @@ export interface Slot {
   readonly id: number;
   readonly win: number;
   mem(): Float64Array;
-  table(which: number): Float64Array;
   close(): void;
 }
 
@@ -252,16 +216,14 @@ export const openSlot = (dsp: Dsp, win: number): Slot => {
   if (id === -1) throw new Error(`The kernel does not accept window length ${win}`);
   if (id < 0) throw new Error("Kernel session slots exhausted: a slot taken must be returned (see moon/session.mbt)");
   let open = true;
+  const active = (): number => {
+    if (!open) throw new Error("The FFT slot was released");
+    return id;
+  };
   return {
-    id,
+    get id() { return active(); },
     win,
-    mem: () => dsp.f64(k.dsp_slot_mem(id), k.dsp_slot_words(id)),
-    table: (which) => {
-      const off = k.dsp_pair_off(id, which);
-      if (off < 0) throw new Error(`Slot ${id} has no pairing table ${which}`);
-      const len = which >= 4 ? k.dsp_pair_size(id) : k.dsp_pair_half(id);
-      return dsp.f64(k.dsp_slot_mem(id) + off * 8, len);
-    },
+    mem: () => dsp.f64(k.dsp_slot_mem(active()), k.dsp_slot_words(id)),
     close: () => {
       if (open) {
         open = false;
@@ -288,34 +250,46 @@ export interface Job {
   close(): void;
 }
 
-export const jobSlice = (dsp: Dsp, handle: number, off: number, len: number): Float64Array =>
-  dsp.f64(dsp.kernel.dsp_job_d(handle) + off * 8, len);
+export const jobSlice = (dsp: Dsp, handle: number, off: number, len: number): Float64Array => {
+  const ptr = dsp.kernel.dsp_job_d(handle);
+  if (ptr <= 0 || off < 0 || len < 0 || off + len > dsp.kernel.dsp_job_words(handle))
+    throw new RangeError("Invalid double arena range");
+  return dsp.f64(ptr + off * 8, len);
+};
 
-export const jobBytes = (dsp: Dsp, handle: number, off: number, len: number): Uint8Array =>
-  dsp.u8(dsp.kernel.dsp_job_b(handle) + off, len);
+export const jobBytes = (dsp: Dsp, handle: number, off: number, len: number): Uint8Array => {
+  const ptr = dsp.kernel.dsp_job_b(handle);
+  if (ptr <= 0 || off < 0 || len < 0 || off + len > dsp.kernel.dsp_job_bytes(handle))
+    throw new RangeError("Invalid byte arena range");
+  return dsp.u8(ptr + off, len);
+};
 
 export const openJob = (dsp: Dsp, words: number, bytes: number): Job => {
   const k = dsp.kernel;
   const handle = k.dsp_job_open(words, bytes);
   if (handle === 0) throw new Error(`Could not open a work area: ${words} words + ${bytes} bytes`);
+  let open = true;
   return {
     handle,
-    d: () => dsp.f64(k.dsp_job_d(handle), k.dsp_job_words(handle)),
-    b: () => dsp.u8(k.dsp_job_b(handle), k.dsp_job_bytes(handle)),
-    close: () => k.dsp_job_close(handle),
+    d: () => {
+      if (!open) throw new Error("The work area was released");
+      return dsp.f64(k.dsp_job_d(handle), k.dsp_job_words(handle));
+    },
+    b: () => {
+      if (!open) throw new Error("The work area was released");
+      return dsp.u8(k.dsp_job_b(handle), k.dsp_job_bytes(handle));
+    },
+    close: () => {
+      if (open) {
+        open = false;
+        k.dsp_job_close(handle);
+      }
+    },
   };
 };
 
-const FFT_WINS: readonly number[] = FINENESS.map(f => f.win);
-
-const prewarm = (dsp: Dsp, fft: boolean): Dsp => {
-  if (fft) for (const win of FFT_WINS) planOf(dsp, win);
-  openJob(dsp, 0, 0).close();
-  return dsp;
-};
-
 export const warmKernel = (dsp: Dsp): Dsp => {
-  const warmed = prewarm(dsp, true);
-  attachKernel(warmed);
-  return warmed;
+  for (const { win } of FINENESS) planOf(dsp, win);
+  attachKernel(dsp);
+  return dsp;
 };

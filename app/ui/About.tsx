@@ -1,53 +1,35 @@
 import { useRef } from "react";
+import { CREDIT_AUTHOR, CREDIT_NAME } from "../credit";
 import { t } from "../lib/i18n";
-import { Fold } from "./Fold";
 
 const REPO = "https://github.com/HK-SHAO/atools";
 
 export function About() {
-  const ref = useRef<HTMLDialogElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
 
   return (
     <>
-      <button type="button" className="head-btn" onClick={() => ref.current?.showModal()}>
+      <button type="button" className="act quiet" onClick={() => {
+        dialog.current?.showModal();
+        close.current?.focus();
+      }}>
         {t("about")}
       </button>
-      <dialog
-        ref={ref}
-        className="about"
-        aria-labelledby="about-title"
-        onClick={e => {
-          // Clicking the backdrop closes. Title, body, and footer fill the content box,
-          // so this only fires on a hit outside them.
-          if (e.target === ref.current) ref.current.close();
-        }}
-      >
-        <h2 id="about-title">{t("aboutTitle")}</h2>
-        <div className="about-body">
-          <p>{t("aboutLead1")}</p>
-          <p>{t("aboutLead2")}</p>
-          <p>{t("aboutLead3")}</p>
-
-          <Fold label={t("aboutTech")}>
-            <p>{t("aboutKernel")}</p>
-            <p>{t("aboutUi")}</p>
-            <p>{t("aboutCore")}</p>
-          </Fold>
-
-          <Fold label={t("aboutMeasured")}>
-            <p>{t("aboutSpeed")}</p>
-            <p>{t("aboutError")}</p>
-          </Fold>
-        </div>
-
-        <form method="dialog" className="about-foot">
-          <a href={REPO} target="_blank" rel="noreferrer">
-            {t("source")}
-          </a>
-          <button type="submit" className="act">
+      <dialog ref={dialog} className="about" aria-labelledby="about-title">
+        <h2 id="about-title">{t("about")}</h2>
+        <p>{t("aboutSummary")}</p>
+        <p>{t("aboutModes")}</p>
+        <p className="muted">
+          {t("credit", { name: CREDIT_NAME })}{" "}
+          <a href={CREDIT_AUTHOR.url} target="_blank" rel="noreferrer">{CREDIT_AUTHOR.name}</a>
+        </p>
+        <div className="about-foot">
+          <a href={REPO} target="_blank" rel="noreferrer">{t("source")}</a>
+          <button type="button" className="act" ref={close} onClick={() => dialog.current?.close()}>
             {t("close")}
           </button>
-        </form>
+        </div>
       </dialog>
     </>
   );

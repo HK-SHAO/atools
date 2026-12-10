@@ -1,5 +1,5 @@
 ///|
-fn job_of(h : Int) -> RtJob {
+fn job_of(h : Int32) -> RtJob {
   match rt_at(h) {
     Some(job) => job
     None => abort("stale RTISI handle")
@@ -36,15 +36,15 @@ priv struct Fx {
   x : FixedArray[Double]
   mag : FixedArray[Double]
   warm : FixedArray[Double]
-  frames : Int
-  bins : Int
-  win : Int
-  hop : Int
-  samples : Int
+  frames : Int32
+  bins : Int32
+  win : Int32
+  hop : Int32
+  samples : Int32
 }
 
 ///|
-fn make_fx(frames : Int, win : Int, hop : Int, freq : Double) -> Fx raise {
+fn make_fx(frames : Int32, win : Int32, hop : Int32, freq : Double) -> Fx raise {
   let bins = win / 2 + 1
   let samples = frames * hop
   let x = FixedArray::make(samples, 0.0)
@@ -84,12 +84,12 @@ fn make_fx(frames : Int, win : Int, hop : Int, freq : Double) -> Fx raise {
 ///|
 fn run_rtisi(
   fx : Fx,
-  iters : Int,
-  chunk : Int,
+  iters : Int32,
+  chunk : Int32,
   budget : Double,
   warm : Bool,
   band : FixedArray[Double]?,
-  levels : FixedArray[Int]?,
+  levels : FixedArray[Int32]?,
 ) -> FixedArray[Double] raise {
   let has_band = if band is Some(_) { 1 } else { 0 }
   let h = rtisi_open(
@@ -113,7 +113,7 @@ fn run_rtisi(
   let bseg = job_b(h)
   let fb = fx.frames * fx.bins
   for i = 0; i < fb; i = i + 1 {
-    arena.unsafe_set(job.off_mag + i, fx.mag.unsafe_get(i))
+    arena.unsafe_set(i, fx.mag.unsafe_get(i))
   }
   if warm {
     for i = 0; i < fb; i = i + 1 {
@@ -145,7 +145,7 @@ fn run_rtisi(
   rtisi_finish(h)
   let y = FixedArray::make(fx.samples, 0.0)
   for i = 0; i < fx.samples; i = i + 1 {
-    y.unsafe_set(i, arena.unsafe_get(job.off_y + i))
+    y.unsafe_set(i, arena.unsafe_get(rtisi_off(h, 2) + i))
   }
   rtisi_close(h)
   y
@@ -153,12 +153,12 @@ fn run_rtisi(
 
 ///|
 fn shrink_of(
-  frames : Int,
-  win : Int,
-  hop : Int,
-  iters : Int,
+  frames : Int32,
+  win : Int32,
+  hop : Int32,
+  iters : Int32,
   budget : Double,
-) -> (Int, Int) raise {
+) -> (Int32, Int32) raise {
   let bins = win / 2 + 1
   let h = rtisi_open(frames, bins, win, hop, frames * hop, iters, 0, 0, budget)
   assert_true(h >= 1)
@@ -170,59 +170,24 @@ fn shrink_of(
 }
 
 ///|
-fn layout_of(job : RtJob) -> FixedArray[Int] {
-  [
-    job.off_mag,
-    job.off_warm,
-    job.off_y,
-    job.off_out,
-    job.off_cover,
-    job.off_local,
-    job.off_work,
-    job.off_workim,
-    job.off_cos,
-    job.off_sin,
-    job.off_amp,
-    job.off_pcos,
-    job.off_psin,
-    job.off_pamp,
-    job.off_band,
-  ]
-}
-
-///|
-fn walk_layout(h : Int, frames : Int, win : Int, samples : Int) -> Unit raise {
+fn walk_layout(
+  h : Int32,
+  frames : Int32,
+  win : Int32,
+  samples : Int32,
+) -> Unit raise {
   let job = job_of(h)
   let bins = win / 2 + 1
   let fb = frames * bins
   let padded = samples + win
   let state = (job.k + 1) * bins
-  let size : FixedArray[Int] = [
-    fb,
-    fb,
-    samples,
-    padded,
-    padded,
-    job.span,
-    win,
-    win,
-    state,
-    state,
-    state,
-    state,
-    state,
-    state,
-    512,
-  ]
-  let offs = layout_of(job)
-  let mut at = 0
-  for i = 0; i < size.length(); i = i + 1 {
-    assert_eq(offs.unsafe_get(i), at)
-    at = at + size.unsafe_get(i)
-  }
-  assert_eq(at, job_words_of(h))
+  let seed = if job.has_warm { fb } else { 0 }
+  assert_eq(rtisi_off(h, 1), if job.has_warm { fb } else { -1 })
+  assert_eq(job.off_out, fb + seed)
+  assert_eq(rtisi_off(h, 2), job.off_out + win / 2)
+  assert_eq(job_words_of(h), fb + seed + padded + job.span + 2 * state + 512)
   assert_eq(rtisi_levels(h, 0), 0)
-  assert_eq(rtisi_levels(h, 1), fb)
+  assert_eq(rtisi_levels(h, 1), -1)
   assert_eq(job_bytes_of(h), fb)
 }
 
@@ -255,6 +220,54 @@ test "white box: the layout is unchanged while another job is open" {
 }
 
 ///|
+test "white box: indexed magnitude uses a LUT and shares levels with its band" {
+  let frames = 17
+  let win = 256
+  let hop = 64
+  let bins = win / 2 + 1
+  let samples = frames * hop
+  let cells = frames * bins
+  let dense = rtisi_open(
+    frames, bins, win, hop, samples, 4, 1, rtisi_band_flag, 0.0,
+  )
+  let shared = rtisi_open(
+    frames,
+    bins,
+    win,
+    hop,
+    samples,
+    4,
+    1,
+    rtisi_band_flag | rtisi_indexed_flag,
+    0.0,
+  )
+  let separate = rtisi_open(
+    frames,
+    bins,
+    win,
+    hop,
+    samples,
+    4,
+    1,
+    rtisi_band_flag | rtisi_indexed_flag | rtisi_separate_band_flag,
+    0.0,
+  )
+  assert_eq(rtisi_off(shared, 1), 256)
+  assert_eq(job_words_of(dense) - job_words_of(shared), cells - 256)
+  assert_eq(job_words_of(shared), job_words_of(separate))
+  assert_eq(job_bytes_of(shared), cells)
+  assert_eq(job_bytes_of(separate), 2 * cells)
+  assert_eq(rtisi_levels(dense, 1), -1)
+  assert_eq(rtisi_levels(shared, 1), 0)
+  assert_eq(rtisi_levels(shared, 0), 0)
+  assert_eq(rtisi_levels(separate, 1), 0)
+  assert_eq(rtisi_levels(separate, 0), cells)
+  rtisi_close(dense)
+  rtisi_close(shared)
+  rtisi_close(separate)
+}
+
+///|
 test "white box: levels are read from byte 0 of the byte segment in the frame loop" {
   let win = 256
   let hop = 64
@@ -272,13 +285,13 @@ test "white box: levels are read from byte 0 of the byte segment in the frame lo
   arena.unsafe_set(job.off_band + 256, 1.0e300)
   for i = 0; i < fb; i = i + 1 {
     bseg.unsafe_set(off_levels + i, b'\x01')
-    arena.unsafe_set(job.off_mag + i, 1.0)
+    arena.unsafe_set(i, 1.0)
     arena.unsafe_set(job.off_warm + i, 0.0)
   }
   ignore(rtisi_run(h, 0, frames))
   rtisi_finish(h)
   for i = 0; i < samples; i = i + 1 {
-    assert_eq(arena.unsafe_get(job.off_y + i), 0.0)
+    assert_eq(arena.unsafe_get(rtisi_off(h, 2) + i), 0.0)
   }
   rtisi_close(h)
 }
@@ -364,7 +377,7 @@ test "white box: the finish-step overlap normalization recomputes independently"
   let arena = job_d(h)
   let fb = frames * bins
   for i = 0; i < fb; i = i + 1 {
-    arena.unsafe_set(job.off_mag + i, 1.0 + (i % 7).to_double())
+    arena.unsafe_set(i, 1.0 + (i % 7).to_double())
     arena.unsafe_set(job.off_warm + i, 0.25 * (i % 11).to_double())
   }
   ignore(rtisi_run(h, 0, frames))
@@ -379,10 +392,9 @@ test "white box: the finish-step overlap normalization recomputes independently"
       )
     }
   }
-  rtisi_finish(h)
-  for i = 0; i < padded; i = i + 1 {
-    assert_true(expect.unsafe_get(i) == arena.unsafe_get(job.off_cover + i))
-  }
+  let raw = FixedArray::makei(samples, i => {
+    arena.unsafe_get(rtisi_off(h, 2) + i)
+  })
   let mut top = 0.0
   for i = 0; i < padded; i = i + 1 {
     if expect.unsafe_get(i) > top {
@@ -391,14 +403,12 @@ test "white box: the finish-step overlap normalization recomputes independently"
   }
   let floor = top * 0.05
   let half = win / 2
+  rtisi_finish(h)
+  rtisi_finish(h)
   for i = 0; i < samples; i = i + 1 {
     let c = expect.unsafe_get(half + i)
-    let want = if c > floor {
-      arena.unsafe_get(job.off_out + half + i) / c
-    } else {
-      0.0
-    }
-    assert_true(want == arena.unsafe_get(job.off_y + i))
+    let want = if c > floor { raw.unsafe_get(i) / c } else { 0.0 }
+    assert_true(want == arena.unsafe_get(rtisi_off(h, 2) + i))
   }
   rtisi_close(h)
 }
@@ -427,6 +437,9 @@ test "white box: the budget shrinks K and iters until they fit" {
   let (k4, it4) = shrink_of(frames, win, hop, bound, 1.0)
   assert_eq(k4, 1)
   assert_eq(it4, 1)
+  let (k5, it5) = shrink_of(frames, win, hop, 2_000_000_000, 1.0e7)
+  assert_eq(k5, 1)
+  assert_eq(it5, 2)
 }
 
 ///|
@@ -470,6 +483,9 @@ test "white box: illegal parameters are rejected, not crashed on" {
   assert_eq(rtisi_open(0, 129, 256, 64, 0, 8, 0, 0, 0.0), 0)
   assert_eq(rtisi_open(-3, 129, 256, 64, 0, 8, 0, 0, 0.0), 0)
   assert_eq(rtisi_open(4, 129, 8192, 2048, 1024, 8, 0, 0, 0.0), 0)
+  assert_eq(rtisi_open(4, 130, 256, 64, 256, 8, 0, 0, 0.0), 0)
+  assert_eq(rtisi_open(4, 129, 256, 257, 256, 8, 0, 0, 0.0), 0)
+  assert_eq(rtisi_open(1 << 30, 129, 256, 64, 256, 8, 0, 0, 0.0), 0)
   assert_eq(rtisi_off(0, 0), -1)
   assert_eq(rtisi_off(max_jobs + 1, 2), -1)
   assert_eq(rtisi_off(0, 3), -1)

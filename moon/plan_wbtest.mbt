@@ -1,9 +1,9 @@
 ///|
 fn rel_peak_diff(
   arena : FixedArray[Double],
-  off : Int,
+  off : Int32,
   golden : FixedArray[Double],
-  n : Int,
+  n : Int32,
 ) -> Double {
   let mut peak = 0.0
   for i = 0; i < n; i = i + 1 {

@@ -1,5 +1,5 @@
-import { beforeAll, describe, expect, test } from "bun:test";
-import { compileWasm } from "../../scripts/moon";
+import { beforeAll, describe, expect, test } from "vite-plus/test";
+import { readWasm } from "../../scripts/moon";
 import type { Pixels } from "./arrays";
 import { attachKernel, loadDsp, type Dsp } from "./dsp";
 import { decodeStub, drawStub, stubFits, stubLuma, stubRows } from "./stub";
@@ -7,7 +7,7 @@ import { decodeStub, drawStub, stubFits, stubLuma, stubRows } from "./stub";
 describe("stub (the segment that crosses the boundary)", () => {
   let dsp: Dsp;
   beforeAll(async () => {
-    dsp = await loadDsp(compileWasm());
+    dsp = await loadDsp(readWasm());
     attachKernel(dsp);
   });
 

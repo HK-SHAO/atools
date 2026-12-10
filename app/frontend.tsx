@@ -6,15 +6,12 @@ import { applyHead } from "./lib/i18n";
 
 applyHead();
 
-const elem = document.getElementById("root")!;
-const app = (
+createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <App />
-  </StrictMode>
+  </StrictMode>,
 );
 
-(import.meta.hot.data.root ??= createRoot(elem)).render(app);
-
-if (!import.meta.hot && "serviceWorker" in navigator) {
+if (import.meta.env.PROD && "serviceWorker" in navigator) {
   navigator.serviceWorker.register("./sw.js").catch(() => {});
 }

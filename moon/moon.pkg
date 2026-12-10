@@ -9,5 +9,6 @@ import {
 } for "wbtest"
 
 options(
+  targets: { "memory.mbt": [ "wasm" ] },
   link: { "wasm": { "export-memory-name": "memory" } },
 )

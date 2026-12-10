@@ -5,46 +5,47 @@ using @math {cos, log2, round, sin}
 let rtisi_budget : Double = 5.0e7
 
 ///|
+let rtisi_band_flag : Int32 = 1
+
+///|
+let rtisi_indexed_flag : Int32 = 2
+
+///|
+let rtisi_separate_band_flag : Int32 = 4
+
+///|
 priv struct RtJob {
-  frames : Int
-  bins : Int
-  size : Int
-  hop : Int
-  samples : Int
-  k : Int
-  iters : Int
-  padded : Int
-  span : Int
-  full : Int
-  slot_id : Int
+  frames : Int32
+  bins : Int32
+  size : Int32
+  hop : Int32
+  samples : Int32
+  k : Int32
+  iters : Int32
+  padded : Int32
+  span : Int32
+  slot_id : Int32
   has_warm : Bool
-  has_band : Bool
+  indexed : Bool
+  band_levels : Int32
   arena : FixedArray[Double]
   slot : FixedArray[Double]
   hann : FixedArray[Double]
   levels : FixedArray[Byte]
-  off_mag : Int
-  off_warm : Int
-  off_y : Int
-  off_out : Int
-  off_local : Int
-  off_work : Int
-  off_workim : Int
-  off_cos : Int
-  off_sin : Int
-  off_amp : Int
-  off_pcos : Int
-  off_psin : Int
-  off_pamp : Int
-  off_band : Int
-  off_cover : Int
+  off_warm : Int32
+  off_out : Int32
+  off_local : Int32
+  off_re : Int32
+  off_im : Int32
+  off_band : Int32
+  mut finished : Bool
 }
 
 ///|
 let rt_jobs : FixedArray[RtJob?] = FixedArray::make(max_jobs, None)
 
 ///|
-fn rt_at(h : Int) -> RtJob? {
+fn rt_at(h : Int32) -> RtJob? {
   let j = job_seg(h)
   if j < 0 {
     None
@@ -57,18 +58,27 @@ fn rt_at(h : Int) -> RtJob? {
 /// Opens an RTISI-LA job, adapting its workload to the supplied budget.
 #export_name("dsp_rtisi_open")
 pub fn rtisi_open(
-  frames : Int,
-  bins : Int,
-  win : Int,
-  hop : Int,
-  samples : Int,
-  iters : Int,
-  has_warm : Int,
-  has_band : Int,
+  frames : Int32,
+  bins : Int32,
+  win : Int32,
+  hop : Int32,
+  samples : Int32,
+  iters : Int32,
+  has_warm : Int32,
+  flags : Int32,
   budget : Double,
-) -> Int {
-  let a = hop.max(1)
-  if frames < 1 || bins < 2 || win < 2 || samples < 0 {
+) -> Int32 {
+  let a = hop
+  if frames < 1 ||
+    bins < 2 ||
+    bins > win / 2 + 1 ||
+    win < min_win ||
+    win > max_win ||
+    a < 1 ||
+    a > win ||
+    samples < 0 ||
+    samples > max_job_words - win ||
+    frames > max_job_words / bins {
     return 0
   }
   let plan_id = plan(win)
@@ -77,38 +87,43 @@ pub fn rtisi_open(
   }
   let r = round(win.to_double() / a.to_double()).to_int()
   let mut k = (frames - 1).min(r.max(1) - 1).max(0)
-  let mut it = iters.max(1)
-  let b = if budget > 0.0 { budget } else { rtisi_budget }
+  let requested = iters.max(1)
+  let b = if budget > 0.0 && budget.is_finite() { budget } else { rtisi_budget }
   let unit = frames.to_double() * win.to_double() * log2(win.to_double())
-  while k > 1 && unit * (k + 1).to_double() * it.to_double() > b {
+  while k > 1 && unit * (k + 1).to_double() * requested.to_double() > b {
     k = k - 1
   }
-  while it > 1 && unit * (k + 1).to_double() * it.to_double() > b {
-    it = it - 1
+  let cost = unit * (k + 1).to_double()
+  let it = if cost * requested.to_double() > b {
+    (b / cost).to_int().max(1)
+  } else {
+    requested
   }
 
   let fb = frames * bins
+  let indexed = (flags & rtisi_indexed_flag) != 0
+  let band = (flags & rtisi_band_flag) != 0
+  let separate_band = indexed && band && (flags & rtisi_separate_band_flag) != 0
+  let band_levels = if separate_band { fb } else if band { 0 } else { -1 }
+  let bytes = if separate_band {
+    2 * fb
+  } else if indexed || band {
+    fb
+  } else {
+    0
+  }
   let padded = samples + win
   let span = k * a + win
   let state = (k + 1) * bins
-  let off_mag = 0
-  let off_warm = off_mag + fb
-  let off_y = off_warm + fb
-  let off_out = off_y + samples
-  let off_cover = off_out + padded
-  let off_local = off_cover + padded
-  let off_work = off_local + span
-  let off_workim = off_work + win
-  let off_cos = off_workim + win
-  let off_sin = off_cos + state
-  let off_amp = off_sin + state
-  let off_pcos = off_amp + state
-  let off_psin = off_pcos + state
-  let off_pamp = off_psin + state
-  let off_band = off_pamp + state
-  let words = off_band + 512
+  let off_warm = if indexed { 256 } else { fb }
+  let off_out = off_warm + (if has_warm != 0 { fb } else { 0 })
+  let off_local = off_out + padded
+  let off_re = off_local + span
+  let off_im = off_re + state
+  let off_band = off_im + state
+  let words = off_band + (if band { 512 } else { 0 })
 
-  let h = job_open(words, fb)
+  let h = job_open(words, bytes)
   if h == 0 {
     return 0
   }
@@ -127,29 +142,21 @@ pub fn rtisi_open(
     iters: it,
     padded,
     span,
-    full: win / 2 + 1,
     slot_id,
     has_warm: has_warm != 0,
-    has_band: has_band != 0,
+    indexed,
+    band_levels,
     arena: job_d(h),
     slot: slot_mem_of(slot_id),
     hann: plan_hann_of(plan_id),
     levels: job_b(h),
-    off_mag,
     off_warm,
-    off_y,
     off_out,
     off_local,
-    off_work,
-    off_workim,
-    off_cos,
-    off_sin,
-    off_amp,
-    off_pcos,
-    off_psin,
-    off_pamp,
+    off_re,
+    off_im,
     off_band,
-    off_cover,
+    finished: false,
   }
   rt_jobs.unsafe_set(h - 1, Some(job))
   h
@@ -158,41 +165,73 @@ pub fn rtisi_open(
 ///|
 /// Returns a double-buffer offset of an open RTISI-LA job.
 #export_name("dsp_rtisi_off")
-pub fn rtisi_off(h : Int, which : Int) -> Int {
+pub fn rtisi_off(h : Int32, which : Int32) -> Int32 {
   match rt_at(h) {
     None => -1
     Some(job) =>
       match which {
-        0 => job.off_mag
-        1 => job.off_warm
-        2 => job.off_y
-        4 => job.off_band
+        0 => 0
+        1 => if job.has_warm { job.off_warm } else { -1 }
+        2 => job.off_out + job.size / 2
+        4 => if job.band_levels >= 0 { job.off_band } else { -1 }
         _ => -1
       }
   }
 }
 
 ///|
-/// Returns a byte-buffer offset of an open RTISI-LA job.
+/// Returns a byte-buffer offset for band or magnitude levels.
 #export_name("dsp_rtisi_levels")
-pub fn rtisi_levels(h : Int, which : Int) -> Int {
+pub fn rtisi_levels(h : Int32, which : Int32) -> Int32 {
   match rt_at(h) {
     None => -1
     Some(job) =>
-      if which == 0 {
-        0
-      } else if which == 1 {
-        job.frames * job.bins
-      } else {
-        -1
+      match which {
+        0 => job.band_levels
+        1 => if job.indexed { 0 } else { -1 }
+        _ => -1
       }
+  }
+}
+
+///|
+/// Builds the phase seed directly in the RTISI-LA job's magnitude and phase workspace.
+#export_name("dsp_rtisi_seed")
+pub fn rtisi_seed(
+  h : Int32,
+  gamma : Double,
+  tol_hi : Double,
+  tol_lo : Double,
+) -> Int32 {
+  match rt_at(h) {
+    Some(job) if job.has_warm &&
+      !job.finished &&
+      gamma > 0.0 &&
+      gamma.is_finite() => {
+      pghi_into({
+        frames: job.frames.min((job.padded - 1) / job.hop + 1),
+        bins: job.bins,
+        win: job.size,
+        hop: job.hop,
+        gamma,
+        tol_hi,
+        tol_lo,
+        arena: job.arena,
+        off_mag: 0,
+        off_phase: job.off_warm,
+        indexed: job.indexed,
+        levels: job.levels,
+      })
+      1
+    }
+    _ => 0
   }
 }
 
 ///|
 /// Releases an RTISI-LA job, its FFT slot, and its arena.
 #export_name("dsp_rtisi_close")
-pub fn rtisi_close(h : Int) -> Unit {
+pub fn rtisi_close(h : Int32) -> Unit {
   let j = job_seg(h)
   if j < 0 {
     return
@@ -208,157 +247,169 @@ pub fn rtisi_close(h : Int) -> Unit {
 }
 
 ///|
-fn rt_fit(job : RtJob, d : Double, i : Int) -> Double {
-  if !job.has_band {
-    return job.arena.unsafe_get(job.off_mag + i)
+fn rt_fit(job : RtJob, d : Double, i : Int32) -> Double {
+  if job.band_levels >= 0 {
+    let lv = job.levels.unsafe_get(job.band_levels + i).to_int()
+    let lo = job.arena.unsafe_get(job.off_band + lv)
+    let hi = job.arena.unsafe_get(job.off_band + 256 + lv)
+    d.clamp(min=lo, max=hi)
+  } else {
+    let magnitude = if job.indexed {
+      job.levels.unsafe_get(i).to_int()
+    } else {
+      i
+    }
+    job.arena.unsafe_get(magnitude)
   }
-  let lv = job.levels.unsafe_get(i).to_int()
-  let lo = job.arena.unsafe_get(job.off_band + lv)
-  let hi = job.arena.unsafe_get(job.off_band + 256 + lv)
-  d.clamp(min=lo, max=hi)
 }
 
 ///|
-fn rt_load(job : RtJob, at : Int) -> Unit {
-  for n = 0; n < job.span; n = n + 1 {
+fn rt_load(job : RtJob, at : Int32) -> Unit {
+  let avail = job.span.min(job.padded - at)
+  job.arena.blit_to(
+    job.arena,
+    len=avail,
+    src_offset=job.off_out + at,
+    dst_offset=job.off_local,
+  )
+  for n = avail; n < job.span; n = n + 1 {
     job.arena.unsafe_set(job.off_local + n, 0.0)
   }
-  let room = job.padded - at
-  let avail = job.span.min(room)
-  for n = 0; n < avail; n = n + 1 {
-    job.arena.unsafe_set(
-      job.off_local + n,
-      job.arena.unsafe_get(job.off_out + at + n),
-    )
-  }
 }
 
 ///|
-fn rt_put(job : RtJob, kk : Int, from : Int) -> Unit {
-  let at = kk * job.bins
-  for b = 0; b < job.bins; b = b + 1 {
-    let p = job.arena.unsafe_get(job.off_warm + from + b)
-    job.arena.unsafe_set(job.off_cos + at + b, cos(p))
-    job.arena.unsafe_set(job.off_sin + at + b, sin(p))
-    job.arena.unsafe_set(job.off_amp + at + b, 0.0)
-  }
+fn rt_row(job : RtJob, head : Int32, frame : Int32) -> Int32 {
+  let row = head + frame
+  let count = job.k + 1
+  (if row < count { row } else { row - count }) * job.bins
 }
 
 ///|
-fn rt_fill(job : RtJob, f : Int, kk : Int, side : Int) -> Unit {
-  let base = f * job.bins
-  let at = kk * job.bins
-  let rr = if side == 0 { pair_off(0, job.size) } else { pair_off(2, job.size) }
-  let ii = if side == 0 { pair_off(1, job.size) } else { pair_off(3, job.size) }
-  for b = 0; b < job.bins; b = b + 1 {
-    let g = rt_fit(job, job.arena.unsafe_get(job.off_amp + at + b), base + b)
-    job.slot.unsafe_set(rr + b, g * job.arena.unsafe_get(job.off_cos + at + b))
-    job.slot.unsafe_set(ii + b, g * job.arena.unsafe_get(job.off_sin + at + b))
-  }
-  for b = job.bins; b < job.full; b = b + 1 {
-    job.slot.unsafe_set(rr + b, 0.0)
-    job.slot.unsafe_set(ii + b, 0.0)
-  }
-}
-
-///|
-fn rt_lay(job : RtJob, m : Int, k0 : Int, k1 : Int) -> Unit {
-  rt_fill(job, m + k0, k0, 0)
-  let x1 = pair_off(4, job.size)
-  let x2 = pair_off(5, job.size)
-  if k1 >= 0 {
-    rt_fill(job, m + k1, k1, 1)
+fn rt_start(job : RtJob, row : Int32, f : Int32) -> Unit {
+  let bins = job.bins
+  let base = f * bins
+  let arena = job.arena
+  let re = job.off_re + row
+  let im = job.off_im + row
+  if job.has_warm {
+    let warm = job.off_warm + base
+    for b = 0; b < bins; b = b + 1 {
+      let g = rt_fit(job, 0.0, base + b)
+      let p = arena.unsafe_get(warm + b)
+      arena.unsafe_set(re + b, g * cos(p))
+      arena.unsafe_set(im + b, g * sin(p))
+    }
   } else {
-    let r2 = pair_off(2, job.size)
-    let i2 = pair_off(3, job.size)
-    for b = 0; b < job.full; b = b + 1 {
-      job.slot.unsafe_set(r2 + b, 0.0)
-      job.slot.unsafe_set(i2 + b, 0.0)
+    for b = 0; b < bins; b = b + 1 {
+      let g = rt_fit(job, 0.0, base + b)
+      arena.unsafe_set(re + b, g)
+      arena.unsafe_set(im + b, g * 0.0)
     }
   }
-  pair_inverse(job.slot_id)
-  let from0 = k0 * job.hop
-  for n = 0; n < job.size; n = n + 1 {
-    job.arena.unsafe_set(
-      job.off_local + from0 + n,
-      job.arena.unsafe_get(job.off_local + from0 + n) +
-      job.slot.unsafe_get(x1 + n) * job.hann.unsafe_get(n),
+}
+
+///|
+fn rt_fill(job : RtJob, row : Int32, rr : Int32, ii : Int32) -> Unit {
+  let arena = job.arena
+  let slot = job.slot
+  let bins = job.bins
+  arena.blit_to(slot, len=bins, src_offset=job.off_re + row, dst_offset=rr)
+  arena.blit_to(slot, len=bins, src_offset=job.off_im + row, dst_offset=ii)
+}
+
+///|
+fn rt_lay(job : RtJob, head : Int32, k0 : Int32, k1 : Int32) -> Unit {
+  let size = job.size
+  rt_fill(job, rt_row(job, head, k0), pair_off(0, size), pair_off(1, size))
+  if k1 >= 0 {
+    rt_fill(job, rt_row(job, head, k1), pair_off(2, size), pair_off(3, size))
+  }
+  pair_inverse(job.slot_id, single=k1 < 0, bins=job.bins)
+  let arena = job.arena
+  let slot = job.slot
+  let hann = job.hann
+  let x1 = pair_off(4, size)
+  let from0 = job.off_local + k0 * job.hop
+  for n = 0; n < size; n = n + 1 {
+    let i = from0 + n
+    arena.unsafe_set(
+      i,
+      arena.unsafe_get(i) + slot.unsafe_get(x1 + n) * hann.unsafe_get(n),
     )
   }
   if k1 >= 0 {
-    let from1 = k1 * job.hop
-    for n = 0; n < job.size; n = n + 1 {
-      job.arena.unsafe_set(
-        job.off_local + from1 + n,
-        job.arena.unsafe_get(job.off_local + from1 + n) +
-        job.slot.unsafe_get(x2 + n) * job.hann.unsafe_get(n),
+    let x2 = pair_off(5, size)
+    let from1 = job.off_local + k1 * job.hop
+    for n = 0; n < size; n = n + 1 {
+      let i = from1 + n
+      arena.unsafe_set(
+        i,
+        arena.unsafe_get(i) + slot.unsafe_get(x2 + n) * hann.unsafe_get(n),
       )
     }
   }
 }
 
 ///|
-fn rt_unpack(job : RtJob, kk : Int, side : Int) -> Unit {
-  let rr = if side == 0 { pair_off(0, job.size) } else { pair_off(2, job.size) }
-  let ii = if side == 0 { pair_off(1, job.size) } else { pair_off(3, job.size) }
-  let at = kk * job.bins
-  for b = 0; b < job.bins; b = b + 1 {
-    let r = job.slot.unsafe_get(rr + b)
-    let i = job.slot.unsafe_get(ii + b)
+fn rt_unpack(job : RtJob, row : Int32, f : Int32, side : Int32) -> Unit {
+  let size = job.size
+  let bins = job.bins
+  let rr = pair_off(side * 2, size)
+  let ii = pair_off(side * 2 + 1, size)
+  let base = f * bins
+  let arena = job.arena
+  let slot = job.slot
+  let re = job.off_re + row
+  let im = job.off_im + row
+  for b = 0; b < bins; b = b + 1 {
+    let r = slot.unsafe_get(rr + b)
+    let i = slot.unsafe_get(ii + b)
     let d = (r * r + i * i).sqrt()
-    job.arena.unsafe_set(
-      job.off_cos + at + b,
-      if d > 0.0 {
-        r / d
-      } else {
-        1.0
-      },
-    )
-    job.arena.unsafe_set(
-      job.off_sin + at + b,
-      if d > 0.0 {
-        i / d
-      } else {
-        0.0
-      },
-    )
-    job.arena.unsafe_set(job.off_amp + at + b, d)
+    let g = rt_fit(job, d, base + b)
+    let (u, v) = if d > 0.0 { (r / d, i / d) } else { (1.0, 0.0) }
+    arena.unsafe_set(re + b, g * u)
+    arena.unsafe_set(im + b, g * v)
   }
 }
 
 ///|
-fn rt_read(job : RtJob, k0 : Int, k1 : Int) -> Unit {
-  let x1 = pair_off(4, job.size)
-  let x2 = pair_off(5, job.size)
-  let from0 = k0 * job.hop
-  for n = 0; n < job.size; n = n + 1 {
-    job.slot.unsafe_set(
-      x1 + n,
-      job.arena.unsafe_get(job.off_local + from0 + n) * job.hann.unsafe_get(n),
-    )
-  }
+fn rt_read(
+  job : RtJob,
+  m : Int32,
+  head : Int32,
+  k0 : Int32,
+  k1 : Int32,
+  project_second~ : Bool = true,
+) -> Unit {
+  let size = job.size
+  let x1 = pair_off(4, size)
+  let x2 = pair_off(5, size)
+  let arena = job.arena
+  let slot = job.slot
+  let hann = job.hann
+  let from0 = job.off_local + k0 * job.hop
   if k1 >= 0 {
-    let from1 = k1 * job.hop
-    for n = 0; n < job.size; n = n + 1 {
-      job.slot.unsafe_set(
-        x2 + n,
-        job.arena.unsafe_get(job.off_local + from1 + n) * job.hann.unsafe_get(n),
-      )
+    let from1 = job.off_local + k1 * job.hop
+    for n = 0; n < size; n = n + 1 {
+      let w = hann.unsafe_get(n)
+      slot.unsafe_set(x1 + n, arena.unsafe_get(from0 + n) * w)
+      slot.unsafe_set(x2 + n, arena.unsafe_get(from1 + n) * w)
     }
   } else {
-    for n = 0; n < job.size; n = n + 1 {
-      job.slot.unsafe_set(x2 + n, 0.0)
+    for n = 0; n < size; n = n + 1 {
+      slot.unsafe_set(x1 + n, arena.unsafe_get(from0 + n) * hann.unsafe_get(n))
+      slot.unsafe_set(x2 + n, 0.0)
     }
   }
-  pair_forward(job.slot_id)
-  rt_unpack(job, k0, 0)
-  if k1 >= 0 {
-    rt_unpack(job, k1, 1)
+  pair_forward(job.slot_id, single=k1 < 0 || !project_second, bins=job.bins)
+  rt_unpack(job, rt_row(job, head, k0), m + k0, 0)
+  if k1 >= 0 && project_second {
+    rt_unpack(job, rt_row(job, head, k1), m + k1, 1)
   }
 }
 
 ///|
-fn rt_second(kk : Int, act : Int) -> Int {
+fn rt_second(kk : Int32, act : Int32) -> Int32 {
   if kk + 1 < act {
     kk + 1
   } else {
@@ -369,16 +420,19 @@ fn rt_second(kk : Int, act : Int) -> Int {
 ///|
 /// Reconstructs a bounded range of frames for an open RTISI-LA job.
 #export_name("dsp_rtisi_run")
-pub fn rtisi_run(h : Int, from : Int, to : Int) -> Int {
+pub fn rtisi_run(h : Int32, from : Int32, to : Int32) -> Int32 {
   match rt_at(h) {
     None => 0
     Some(job) => {
-      let frames = job.frames
-      let bins = job.bins
+      if job.finished {
+        return 0
+      }
+      let frames = job.frames.min((job.padded - 1) / job.hop + 1)
       let k = job.k
       let win = job.size
       let mut m = from.max(0)
       let stop = to.min(frames)
+      let mut head = m % (k + 1)
       while m < stop {
         let act = (k + 1).min(frames - m)
         let at = m * job.hop
@@ -387,82 +441,43 @@ pub fn rtisi_run(h : Int, from : Int, to : Int) -> Int {
         if m == 0 {
           if job.has_warm {
             for kk = 0; kk < act; kk = kk + 1 {
-              rt_put(job, kk, kk * bins)
+              rt_start(job, rt_row(job, head, kk), kk)
             }
           } else {
             let mut kk = 0
             while kk < act {
-              rt_read(job, kk, rt_second(kk, act))
+              rt_read(job, m, head, kk, rt_second(kk, act))
               kk = kk + 2
             }
           }
         } else {
-          for kk = 0; kk < act; kk = kk + 1 {
-            let next = (kk + 1) * bins
-            let here = kk * bins
-            if kk <= k - 1 {
-              for b = 0; b < bins; b = b + 1 {
-                job.arena.unsafe_set(
-                  job.off_cos + here + b,
-                  job.arena.unsafe_get(job.off_pcos + next + b),
-                )
-                job.arena.unsafe_set(
-                  job.off_sin + here + b,
-                  job.arena.unsafe_get(job.off_psin + next + b),
-                )
-                job.arena.unsafe_set(
-                  job.off_amp + here + b,
-                  job.arena.unsafe_get(job.off_pamp + next + b),
-                )
-              }
-            } else if job.has_warm {
-              rt_put(job, kk, (m + kk) * bins)
-            } else {
-              for b = 0; b < bins; b = b + 1 {
-                job.arena.unsafe_set(job.off_cos + here + b, 1.0)
-                job.arena.unsafe_set(job.off_sin + here + b, 0.0)
-                job.arena.unsafe_set(job.off_amp + here + b, 0.0)
-              }
-            }
+          if k > 0 && act > k {
+            rt_start(job, rt_row(job, head, k), m + k)
           }
-          rt_read(job, 0, -1)
+          rt_read(job, m, head, 0, -1)
         }
 
-        for _it = 0; _it < job.iters; _it = _it + 1 {
-          rt_load(job, at)
+        for it = 0; it < job.iters; it = it + 1 {
           let mut kk = 0
           while kk < act {
-            rt_lay(job, m, kk, rt_second(kk, act))
+            rt_lay(job, head, kk, rt_second(kk, act))
             kk = kk + 2
           }
-          kk = 0
+          let more = it + 1 < job.iters
+          // The next frame is reanalyzed from committed audio.
+          rt_read(job, m, head, 0, rt_second(0, act), project_second=more)
+          kk = 2
           while kk < act {
-            rt_read(job, kk, rt_second(kk, act))
+            rt_read(job, m, head, kk, rt_second(kk, act))
             kk = kk + 2
+          }
+          if more {
+            rt_load(job, at)
           }
         }
 
-        let base = m * bins
-        for b = 0; b < bins; b = b + 1 {
-          let g = rt_fit(job, job.arena.unsafe_get(job.off_amp + b), base + b)
-          job.arena.unsafe_set(
-            job.off_work + b,
-            g * job.arena.unsafe_get(job.off_cos + b),
-          )
-          job.arena.unsafe_set(
-            job.off_workim + b,
-            g * job.arena.unsafe_get(job.off_sin + b),
-          )
-        }
-        for b = bins; b < job.full; b = b + 1 {
-          job.arena.unsafe_set(job.off_work + b, 0.0)
-          job.arena.unsafe_set(job.off_workim + b, 0.0)
-        }
-        for n = 0; n < win; n = n + 1 {
-          job.slot.unsafe_set(n, job.arena.unsafe_get(job.off_work + n))
-          job.slot.unsafe_set(win + n, job.arena.unsafe_get(job.off_workim + n))
-        }
-        ignore(real_ifft(job.slot_id, job.full))
+        rt_fill(job, rt_row(job, head, 0), 0, win)
+        ignore(real_ifft(job.slot_id, job.bins))
         let room = win.min(job.padded - at)
         for n = 0; n < room; n = n + 1 {
           job.arena.unsafe_set(
@@ -472,22 +487,8 @@ pub fn rtisi_run(h : Int, from : Int, to : Int) -> Int {
           )
         }
 
-        let state = (k + 1) * bins
-        for b = 0; b < state; b = b + 1 {
-          job.arena.unsafe_set(
-            job.off_pcos + b,
-            job.arena.unsafe_get(job.off_cos + b),
-          )
-          job.arena.unsafe_set(
-            job.off_psin + b,
-            job.arena.unsafe_get(job.off_sin + b),
-          )
-          job.arena.unsafe_set(
-            job.off_pamp + b,
-            job.arena.unsafe_get(job.off_amp + b),
-          )
-        }
         m = m + 1
+        head = if head == k { 0 } else { head + 1 }
       }
       m
     }
@@ -495,37 +496,57 @@ pub fn rtisi_run(h : Int, from : Int, to : Int) -> Int {
 }
 
 ///|
+fn rt_coverage(job : RtJob, at : Int32) -> Double {
+  let hop = job.hop
+  let first = ((at - job.size + hop) / hop).max(0)
+  let last = (at / hop).min(job.frames - 1)
+  let mut sum = 0.0
+  for f = first; f <= last; f = f + 1 {
+    sum = sum + job.slot.unsafe_get(at - f * hop)
+  }
+  sum
+}
+
+///|
 /// Normalizes and crops the completed RTISI-LA waveform.
 #export_name("dsp_rtisi_finish")
-pub fn rtisi_finish(h : Int) -> Unit {
+pub fn rtisi_finish(h : Int32) -> Unit {
   match rt_at(h) {
     None => ()
     Some(job) => {
+      if job.finished {
+        return
+      }
+      job.finished = true
       let win = job.size
       let a = job.hop
       let half = win / 2
       let w = job.hann
-      for f = 0; f < job.frames; f = f + 1 {
-        let s = f * a
-        for mh = 0; mh < win; mh = mh + 1 {
-          let ww = w.unsafe_get(mh) * w.unsafe_get(mh)
-          job.arena.unsafe_set(
-            job.off_cover + s + mh,
-            job.arena.unsafe_get(job.off_cover + s + mh) + ww,
-          )
-        }
+      for i = 0; i < win; i = i + 1 {
+        let tap = w.unsafe_get(i)
+        job.slot.unsafe_set(i, tap * tap)
       }
+      let middle = a * (job.frames - 1).min((job.padded - 1) / a)
       let mut top = 0.0
-      for i = 0; i < job.padded; i = i + 1 {
-        top = top.max(job.arena.unsafe_get(job.off_cover + i))
+      for i = 0; i < win; i = i + 1 {
+        let c = rt_coverage(job, i)
+        top = top.max(c)
+        if i >= win - a && i / a <= job.frames - 1 {
+          job.slot.unsafe_set(win + i % a, c)
+        }
       }
       let floor = top * 0.05
       for i = 0; i < job.samples; i = i + 1 {
-        let c = job.arena.unsafe_get(job.off_cover + half + i)
+        let at = half + i
+        let c = if at >= win - a && at - a < middle {
+          job.slot.unsafe_get(win + at % a)
+        } else {
+          rt_coverage(job, at)
+        }
         job.arena.unsafe_set(
-          job.off_y + i,
+          job.off_out + at,
           if c > floor {
-            job.arena.unsafe_get(job.off_out + half + i) / c
+            job.arena.unsafe_get(job.off_out + at) / c
           } else {
             0.0
           },

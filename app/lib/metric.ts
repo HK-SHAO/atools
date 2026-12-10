@@ -1,37 +1,115 @@
 import type { Samples } from "./arrays";
-import { Frames, padOf } from "./stft.ts";
+import { fftBuffers, mustKernel, openSlot, realIfft } from "./dsp.ts";
+import { Frames } from "./stft.ts";
+
+const MAX_LAG = 2048;
+const METRIC_WINDOW = 1024;
+const METRIC_HOP = 256;
+
+function compareAt(a: Samples, b: Samples, n: number, lag: number): { corr: number; snr: number } {
+  let sa = 0;
+  let sb = 0;
+  let sab = 0;
+  let se = 0;
+  const end = Math.min(n, n - lag);
+  for (let i = Math.max(0, -lag); i < end; i++) {
+    const x = a[i]!;
+    const y = b[i + lag]!;
+    const d = x - y;
+    sa += x * x;
+    sb += y * y;
+    sab += x * y;
+    se += d * d;
+  }
+  return {
+    corr: sab / Math.sqrt(Math.max(sa * sb, 1e-30)),
+    snr: 10 * Math.log10(Math.max(sa, 1e-30) / Math.max(se, 1e-30)),
+  };
+}
+
+function edges(pcm: Samples, n: number, span: number) {
+  let middle = 0;
+  for (let i = span; i < n - span; i++) middle += pcm[i]! ** 2;
+  const left = new Float64Array(span + 1);
+  const right = new Float64Array(span + 1);
+  for (let i = 0; i < span; i++) {
+    left[i + 1] = left[i]! + pcm[span - i - 1]! ** 2;
+    right[i + 1] = right[i]! + pcm[n - span + i]! ** 2;
+  }
+  return { middle, left, right };
+}
+
+function cross(a: Samples, b: Samples, n: number, span: number): Float64Array {
+  const win = Math.max(256, 2 ** Math.ceil(Math.log2(2 * span)));
+  const bins = win / 2 + 1;
+  const stride = win - span; // Leave room for the lag so these correlations never wrap.
+  const dsp = mustKernel();
+  const slot = openSlot(dsp, win);
+  try {
+    const { re, im } = fftBuffers(slot);
+    const xr = new Float64Array(bins);
+    const xi = new Float64Array(bins);
+    const sumRe = new Float64Array(bins);
+    const sumIm = new Float64Array(bins);
+
+    for (let at = 0; at < n; at += stride) {
+      const left = a.subarray(at, Math.min(n, at + stride));
+      re.set(left);
+      re.fill(0, left.length);
+      im.fill(0);
+      dsp.kernel.dsp_fft(slot.id);
+      xr.set(re.subarray(0, bins));
+      xi.set(im.subarray(0, bins));
+
+      const right = b.subarray(at, Math.min(n, at + win));
+      re.set(right);
+      re.fill(0, right.length);
+      im.fill(0);
+      dsp.kernel.dsp_fft(slot.id);
+      for (let k = 0; k < bins; k++) {
+        sumRe[k] = sumRe[k]! + (xr[k]! * re[k]! + xi[k]! * im[k]!);
+        sumIm[k] = sumIm[k]! + (xr[k]! * im[k]! - xi[k]! * re[k]!);
+      }
+    }
+    re.set(sumRe);
+    im.set(sumIm);
+    realIfft(dsp, slot, bins);
+    return re.slice(0, span + 1);
+  } finally {
+    slot.close();
+  }
+}
 
 export function align(a: Samples, b: Samples, span: number): { corr: number; snr: number } {
   const n = Math.min(a.length, b.length);
-  let best = 0;
-  let bv = -2;
+  if (span * 2 >= n || span > MAX_LAG || n * span < 100_000) {
+    let best = { corr: -Infinity, snr: 0 };
+    for (let lag = -span; lag <= span; lag++) {
+      const candidate = compareAt(a, b, n, lag);
+      if (candidate.corr > best.corr) best = candidate;
+    }
+    return best;
+  }
+
+  const pa = edges(a, n, span);
+  const pb = edges(b, n, span);
+  const positive = cross(a, b, n, span);
+  const negative = cross(b, a, n, span);
+  let approximate = -Infinity;
+  let bestLag = 0;
   for (let lag = -span; lag <= span; lag++) {
-    let sa = 0;
-    let sb = 0;
-    let sab = 0;
-    for (let i = 0; i < n; i++) {
-      const j = i + lag;
-      if (j < 0 || j >= n) continue;
-      sa += a[i]! * a[i]!;
-      sb += b[j]! * b[j]!;
-      sab += a[i]! * b[j]!;
-    }
-    const v = sab / Math.sqrt(Math.max(sa * sb, 1e-30));
-    if (v > bv) {
-      bv = v;
-      best = lag;
+    const left = Math.min(span, span + lag);
+    const right = Math.min(span, span - lag);
+    const sa = pa.middle + pa.left[left]! + pa.right[right]!;
+    const sb = pb.middle + pb.left[right]! + pb.right[left]!;
+    const dot = lag < 0 ? negative[-lag]! : positive[lag]!;
+    const corr = dot / Math.sqrt(Math.max(sa * sb, 1e-30));
+    if (corr > approximate) {
+      approximate = corr;
+      bestLag = lag;
     }
   }
-  let sa = 0;
-  let se = 0;
-  for (let i = 0; i < n; i++) {
-    const j = i + best;
-    if (j < 0 || j >= n) continue;
-    const d = a[i]! - b[j]!;
-    sa += a[i]! * a[i]!;
-    se += d * d;
-  }
-  return { corr: bv, snr: 10 * Math.log10(Math.max(sa, 1e-30) / Math.max(se, 1e-30)) };
+  return compareAt(a, b, n, bestLag);
 }
 
 export function magnitudes(x: Samples, win: number, hop: number): Float64Array {
@@ -39,11 +117,10 @@ export function magnitudes(x: Samples, win: number, hop: number): Float64Array {
   try {
     const bins = core.bins;
     const frames = Math.floor(x.length / hop) + 1;
-    const pad = padOf(x, win);
     const out = new Float64Array(frames * bins);
     const { re, im } = core.data();
     for (let f = 0; f < frames; f++) {
-      core.analyse(pad, f * hop);
+      core.analyse(x, f * hop - win / 2);
       const base = f * bins;
       for (let b = 0; b < bins; b++) out[base + b] = Math.sqrt(re[b]! ** 2 + im[b]! ** 2);
     }
@@ -53,53 +130,50 @@ export function magnitudes(x: Samples, win: number, hop: number): Float64Array {
   }
 }
 
-export function spectral(
-  ref: Float64Array,
-  got: Float64Array,
-): { conv: number; lsd: number } {
-  const n = Math.min(ref.length, got.length);
-  let num = 0;
-  let den = 0;
-  for (let i = 0; i < n; i++) {
-    const d = ref[i]! - got[i]!;
-    num += d * d;
-    den += ref[i]! * ref[i]!;
+export function spectralDistance(ref: Samples, got: Samples, n = Math.min(ref.length, got.length)): { conv: number; lsd: number } {
+  const core = new Frames(METRIC_WINDOW);
+  try {
+    const { bins } = core;
+    const { re, im } = core.data();
+    const count = Math.floor(n / METRIC_HOP) + 1;
+    const first = -METRIC_WINDOW / 2;
+    const magnitude = (k: number) => Math.sqrt(re[k]! ** 2 + im[k]! ** 2);
+    const floor = (pcm: Samples) => {
+      let peak = 0;
+      for (let f = 0; f < count; f++) {
+        core.analyse(pcm, first + f * METRIC_HOP);
+        for (let k = 0; k < bins; k++) peak = Math.max(peak, re[k]! ** 2 + im[k]! ** 2);
+      }
+      return 0.5 * Math.log(Math.max(peak, 1e-60)) - 80 / 8.686;
+    };
+    const floorA = floor(ref);
+    const floorB = floor(got);
+    const magA = new Float64Array(bins);
+    let diff = 0;
+    let energy = 0;
+    let logDiff = 0;
+    for (let f = 0; f < count; f++) {
+      const start = first + f * METRIC_HOP;
+      core.analyse(ref, start);
+      for (let k = 0; k < bins; k++) magA[k] = magnitude(k);
+      core.analyse(got, start);
+      for (let k = 0; k < bins; k++) {
+        const a = magA[k]!;
+        const b = magnitude(k);
+        diff += (a - b) ** 2;
+        energy += a ** 2;
+        const la = Math.max(Math.log(Math.max(a, 1e-30)), floorA);
+        const lb = Math.max(Math.log(Math.max(b, 1e-30)), floorB);
+        logDiff += (la - floorA - (lb - floorB)) ** 2;
+      }
+    }
+    return {
+      conv: 10 * Math.log10(Math.max(diff, 1e-30) / Math.max(energy, 1e-30)),
+      lsd: 8.686 * Math.sqrt(logDiff / (count * bins)),
+    };
+  } finally {
+    core.close();
   }
-  const conv = 10 * Math.log10(Math.max(num, 1e-30) / Math.max(den, 1e-30));
-
-  let topA = 0;
-  let topB = 0;
-  for (let i = 0; i < n; i++) {
-    if (ref[i]! > topA) topA = ref[i]!;
-    if (got[i]! > topB) topB = got[i]!;
-  }
-  const floorA = Math.log(Math.max(topA, 1e-30)) - 80 / 8.686;
-  const floorB = Math.log(Math.max(topB, 1e-30)) - 80 / 8.686;
-  let acc = 0;
-  for (let i = 0; i < n; i++) {
-    const la = Math.max(Math.log(Math.max(ref[i]!, 1e-30)), floorA);
-    const lb = Math.max(Math.log(Math.max(got[i]!, 1e-30)), floorB);
-    const d = la - floorA - (lb - floorB);
-    acc += d * d;
-  }
-  return { conv, lsd: 8.686 * Math.sqrt(acc / Math.max(n, 1)) };
-}
-
-interface Levelled {
-  meta: { bins: number; frames: number };
-  levels: ArrayLike<number>;
-}
-
-export function levelGap(a: Levelled, b: Levelled): number {
-  if (a.meta.bins !== b.meta.bins || a.meta.frames !== b.meta.frames) return -1;
-  const n = Math.min(a.levels.length, b.levels.length);
-  if (n === 0) return -1;
-  let worst = 0;
-  for (let i = 0; i < n; i++) {
-    const d = Math.abs(a.levels[i]! - b.levels[i]!);
-    if (d > worst) worst = d;
-  }
-  return worst;
 }
 
 const BARK_EDGES = [
@@ -122,20 +196,24 @@ function barkBands(sr: number, bins: number): [number, number][] {
 }
 
 function bandEnergy(x: Samples, win: number, hop: number, bands: [number, number][]): Float64Array {
-  const bins = win / 2 + 1;
-  const mag = magnitudes(x, win, hop);
-  const frames = mag.length / bins;
-  const out = new Float64Array(frames * bands.length);
-  for (let f = 0; f < frames; f++)
-    for (let k = 0; k < bands.length; k++) {
-      let acc = 0;
-      for (let b = bands[k]![0]; b < bands[k]![1]; b++) {
-        const m = mag[f * bins + b]!;
-        acc += m * m;
+  const core = new Frames(win);
+  try {
+    const { re, im } = core.data();
+    const frames = Math.floor(x.length / hop) + 1;
+    const out = new Float64Array(frames * bands.length);
+    for (let f = 0; f < frames; f++) {
+      core.analyse(x, f * hop - win / 2);
+      for (let k = 0; k < bands.length; k++) {
+        let acc = 0;
+        const [start, end] = bands[k]!;
+        for (let b = start; b < end; b++) acc += re[b]! ** 2 + im[b]! ** 2;
+        out[f * bands.length + k] = acc;
       }
-      out[f * bands.length + k] = acc;
     }
-  return out;
+    return out;
+  } finally {
+    core.close();
+  }
 }
 
 export function envelopeCorr(
@@ -195,6 +273,7 @@ export function barkDistance(ref: Samples, got: Samples, sr: number, win = 1024,
     if (la[i]! > peak) peak = la[i]!;
     if (lb[i]! > peak) peak = lb[i]!;
   }
+  if (peak === 0) return 0;
   const floor = peak * Math.pow(10, -1.2);
 
   let acc = 0;
@@ -210,11 +289,11 @@ export interface Metrics {
   snr: number;
   corr: number;
   lsd: number;
+  conv: number;
 }
 
-export function compare(ref: Samples, got: Samples): Metrics {
+export function compare(ref: Samples, got: Samples, aligned = true): Metrics {
   const n = Math.min(ref.length, got.length);
-  const a = align(ref, got, Math.min(2048, Math.floor(n / 4) || 1));
-  const s = spectral(magnitudes(ref, 1024, 256), magnitudes(got, 1024, 256));
-  return { snr: a.snr, corr: a.corr, lsd: s.lsd };
+  const a = aligned ? align(ref, got, Math.min(MAX_LAG, Math.floor(n / 4) || 1)) : compareAt(ref, got, n, 0);
+  return { ...a, ...spectralDistance(ref, got, n) };
 }
