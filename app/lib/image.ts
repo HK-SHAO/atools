@@ -180,6 +180,7 @@ export function recognizeExact(pixels: Pixels, w: number, h: number): boolean {
       const g = pixels[top + 1]!;
       totalRamp++;
       if (
+        pixels[top + 3]! >= 128 &&
         Math.abs(pixels[top]! - RAMP[g * 3]!) <= RAMP_TOL &&
         Math.abs(pixels[top + 2]! - RAMP[g * 3 + 2]!) <= RAMP_TOL
       )
@@ -187,7 +188,7 @@ export function recognizeExact(pixels: Pixels, w: number, h: number): boolean {
 
       const p = ((rows + y) * w + x) * 4;
       totalPhase++;
-      if (pixels[p + 2]! > 48) continue;
+      if (pixels[p + 3]! < 128 || pixels[p + 2]! > 48) continue;
       const cr = pixels[p]! - 127.5;
       const cs = pixels[p + 1]! - 127.5;
       const rad2 = cr * cr + cs * cs;
@@ -237,6 +238,9 @@ const onRamp = (r: number, g: number, b: number): boolean =>
 const pixelLevel = (r: number, g: number, b: number): number =>
   onRamp(r, g, b) ? g : FROM_LUMA[luma(r, g, b)]!;
 
+const visibleLuma = (data: Pixels, p: number): number =>
+  luma(data[p]!, data[p + 1]!, data[p + 2]!) * data[p + 3]! / 255;
+
 export function sampleLevels(
   data: Pixels,
   width: number,
@@ -253,14 +257,15 @@ export function sampleLevels(
     for (let f = 0; f < frames; f++) {
       for (let b = 0; b < bins; b++) {
         const p = ((rowTop + bins - b - 1) * width + f) * 4;
-        out[f * bins + b] = pixelLevel(data[p]!, data[p + 1]!, data[p + 2]!);
+        out[f * bins + b] = data[p + 3] === 255 ? pixelLevel(data[p]!, data[p + 1]!, data[p + 2]!) :
+          FROM_LUMA[channel(visibleLuma(data, p))]!;
       }
     }
     return out;
   }
   const h = samplingAxis(width, frames);
   const v = samplingAxis(rowCount, bins);
-  const area = h.span * v.span;
+  const area = h.span * v.span * 255;
   for (let f = 0; f < frames; f++) {
     const left = h.starts[f]!;
     const right = Math.min(width, left + h.span);
@@ -274,7 +279,7 @@ export function sampleLevels(
         for (let x = Math.floor(left); x < right; x++) {
           const wx = Math.min(x + 1, right) - Math.max(x, left);
           const p = (imgRow * width + x) * 4;
-          sum += luma(data[p]!, data[p + 1]!, data[p + 2]!) * wx * wy;
+          sum += luma(data[p]!, data[p + 1]!, data[p + 2]!) * data[p + 3]! * wx * wy;
         }
       }
       out[f * bins + b] = FROM_LUMA[channel(sum / area)]!;
@@ -297,7 +302,7 @@ export function samplePhase(
   const w = new Uint8Array(frames * bins);
   const h = samplingAxis(width, frames);
   const v = samplingAxis(rowCount, bins);
-  const scale = Math.min(1, width / frames, rowCount / bins) / (h.span * v.span);
+  const scale = Math.min(1, width / frames, rowCount / bins) / (h.span * v.span * 255);
   let confidence = 0;
   for (let f = 0; f < frames; f++) {
     const left = h.starts[f]!;
@@ -313,13 +318,15 @@ export function samplePhase(
         for (let x = Math.floor(left); x < right; x++) {
           const wx = Math.min(x + 1, right) - Math.max(x, left);
           const p = (imgRow * width + x) * 4;
+          const alpha = data[p + 3]!;
+          if (alpha === 0) continue;
           const r = data[p]! - 127.5;
           const g = data[p + 1]! - 127.5;
           const radius = Math.sqrt(r * r + g * g);
           const ring = Math.max(0, 1 - Math.abs(radius - 127.5) / 60);
           const chroma = Math.max(0, 1 - data[p + 2]! / 96);
           if (ring === 0 || chroma === 0) continue;
-          const gain = wx * wy * ring * chroma / radius;
+          const gain = wx * wy * ring * chroma * alpha / radius;
           sc += r * gain;
           ss += g * gain;
         }
@@ -385,7 +392,7 @@ function matchesFooter(pixels: Pixels, width: number, height: number, meta: Meta
     const r = pixels[at]!;
     const g = pixels[at + 1]!;
     const b = pixels[at + 2]!;
-    const neutral = Math.max(r, g, b) - Math.min(r, g, b) <= 18;
+    const neutral = pixels[at + 3]! >= 128 && Math.max(r, g, b) - Math.min(r, g, b) <= 18;
     if (expected < 128) {
       dark++;
       if (neutral && g < 80) darkMatches++;
@@ -732,7 +739,8 @@ export async function imageToSpectrum(file: Blob, fileName: string): Promise<Dec
     if (meta?.exact && !meta.precision) {
       const pixels = await readRgbaPng(png);
       if (pixels) rgba = { ...dims, pixels };
-    } else if (!meta?.precision) {
+    } else if (!meta || (!meta.precision &&
+      (png.width === meta.frames || png.width === imageLayout(meta.frames).width))) {
       const indexed = await readIndexedRamp(png);
       if (indexed) {
         const decoded = fromIndexed(indexed, meta, png.bitDepth);
@@ -750,10 +758,7 @@ export async function imageToSpectrum(file: Blob, fileName: string): Promise<Dec
   const { pixels, width: w, height } = rgba ?? await bitmapPixels(file);
   const panels = meta?.exact && !meta.precision ? BANDS : 1;
   const originalRows = recordedBins && meta ? meta.bins * panels : null;
-  const at: PixelLuma = (x, y) => {
-    const p = (y * w + x) * 4;
-    return luma(pixels[p]!, pixels[p + 1]!, pixels[p + 2]!);
-  };
+  const at: PixelLuma = (x, y) => visibleLuma(pixels, (y * w + x) * 4);
   const nativeSize = originalRows !== null && meta !== null && !!(nativeRepeat(w, height, meta.frames, originalRows) ||
     (panels === 1 && partialSignatureRepeat(w, height, meta, at)));
   const ticket = nativeSize ? null : protectedTicket(w, height, at, meta);

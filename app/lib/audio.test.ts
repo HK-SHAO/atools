@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { containerRate, decodeAudioFile as decodeAudio, mixdown, sniffAudio } from "./audio";
+import { decodeAudioFile as decodeAudio, mixdown, sniffAudio } from "./audio";
 import { decodeAudioFallback } from "./audio-codecs";
 import type { Samples } from "./arrays";
 import { t } from "./i18n";
@@ -26,7 +26,7 @@ const ascii = (s: string): Uint8Array => {
 
 test("24-bit WAV retains quiet signed samples and pads odd data lengths", async () => {
   const source = Float32Array.of(-1, -0.000001, 0.125, 0.000002, 0.875);
-  const bytes = wavFile(source, 48_000);
+  const bytes = new Uint8Array(await (await wavFile(source, 48_000)).arrayBuffer());
   const header = new DataView(bytes.buffer);
   expect(header.getUint32(4, true)).toBe(bytes.length - 8);
   expect(header.getUint16(32, true)).toBe(3);
@@ -81,15 +81,25 @@ describe("sniffAudio (audio container detection)", () => {
     expect(sniffAudio(bytes(0xff, 0xf9, 0x50, 0x80))).toContain("AAC");
   });
 
+  test("identifies AAC after an ID3v2 tag and footer", () => {
+    const file = new Uint8Array(25);
+    file.set(ascii("ID3"));
+    file[3] = 4;
+    file[5] = 0x10;
+    file[9] = 1;
+    file.set(ascii("3DI"), 11);
+    file.set(bytes(0xff, 0xf1, 0x50, 0x80), 21);
+    expect(sniffAudio(file)).toBe("AAC/ADTS");
+  });
+
   test("the Ogg container tells Opus from Vorbis by the first packet's magic", () => {
-    const ogg = new Uint8Array(40);
-    ogg.set(ascii("OggS"));
-    ogg.set(ascii("OpusHead"), 28);
-    expect(sniffAudio(ogg)).toBe("OGG/Opus");
-    const vor = new Uint8Array(40);
-    vor.set(ascii("OggS"));
-    vor.set(ascii("\x01vorbis"), 28);
-    expect(sniffAudio(vor)).toBe("OGG");
+    for (const [magic, result] of [["OpusHead", "OGG/Opus"], ["\x01vorbis", "OGG/Vorbis"], ["\x7fFLAC", "OGG/FLAC"]]) {
+      const ogg = new Uint8Array(40);
+      ogg.set(ascii("OggS"));
+      ogg[26] = 2;
+      ogg.set(ascii(magic!), 29);
+      expect(sniffAudio(ogg)).toBe(result);
+    }
   });
 
   test("unrecognised input returns an empty string", () => {
@@ -150,9 +160,37 @@ describe("decodeAudioFile (fallback matrix across formats)", () => {
     expect(peakOf(r.pcm)).toBeGreaterThan(min);
   };
 
-  test("mp3 (mpg123 WASM)", async () => ok(await decodeAudioFile(await load("tone.mp3")), 44100));
   test("wav (full PCM fallback)", async () => ok(await decodeAudioFile(await load("tone.wav")), 44100));
-  test("flac (libFLAC WASM)", async () => ok(await decodeAudioFile(await load("tone.flac")), 44100));
+  test("WAV fallback respects an odd-sized RIFF chunk before the format and audio data", async () => {
+    const original = new Uint8Array(await load("tone.wav"));
+    const padded = new Uint8Array(original.length + 10);
+    padded.set(original.subarray(0, 12));
+    padded.set(ascii("JUNK"), 12);
+    padded[16] = 1;
+    padded[20] = 0x75;
+    padded.set(original.subarray(12), 22);
+    new DataView(padded.buffer).setUint32(4, padded.length - 8, true);
+    await expect(decodeAudioFallback(padded, "WAV")).resolves.toEqual(await decodeAudioFallback(original, "WAV"));
+  });
+
+  test("compressed formats use the bounded decoder at the source rate without changing sample counts", async () => {
+    const native = vi.fn();
+    vi.stubGlobal("OfflineAudioContext", native);
+    try {
+      for (const [file, rate, length] of [
+        ["tone.mp3", 44100, 52920], ["tone.flac", 44100, 52920],
+        ["tone-vorbis.ogg", 44100, 52920], ["tone-opus.ogg", 48000, 57600],
+      ] as const) {
+        const decoded = await decodeAudioFile(await load(file));
+        ok(decoded, rate);
+        expect(decoded.pcm.length).toBe(length);
+      }
+      expect(native).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   test("a FLAC over the sample budget is rejected from STREAMINFO before decoding", async () => {
     const data = await load("tone.flac");
     new DataView(data).setUint32(22, 33_000_000);
@@ -160,9 +198,12 @@ describe("decodeAudioFile (fallback matrix across formats)", () => {
     await expect(decodeAudio(data, fallback)).rejects.toThrow(t("errAudioDuration"));
     expect(fallback).not.toHaveBeenCalled();
   });
-  test("ogg vorbis", async () =>
-    ok(await decodeAudioFile(await load("tone-vorbis.ogg")), 44100));
-  test("ogg opus", async () => ok(await decodeAudioFile(await load("tone-opus.ogg")), 48000));
+  test("FLAC can stream when the sample total is unknown", async () => {
+    const data = await load("tone.flac");
+    const expected = await decodeAudioFile(data);
+    new DataView(data).setUint32(22, 0);
+    await expect(decodeAudioFile(data)).resolves.toEqual(expected);
+  });
 
   test("a truncated mp3 decodes on a best-effort basis without throwing", async () => {
     const { pcm, sr } = await decodeAudioFile((await load("tone.mp3")).slice(0, 3000));
@@ -187,83 +228,5 @@ describe("decodeAudioFile (fallback matrix across formats)", () => {
   test("mixdown replaces non-finite samples without losing other channels", () => {
     const mono = mixdown([Float32Array.of(NaN, Infinity, -0.5), Float32Array.of(0.5, -0.5, 0.5)], 8000);
     expect([...mono.pcm]).toEqual([0.25, -0.25, 0]);
-  });
-});
-
-describe("containerRate (the source's own sample rate)", () => {
-  const load = async (name: string): Promise<Uint8Array> =>
-    new Uint8Array(await fixtureBytes(name));
-
-  const rateOf = async (name: string): Promise<number | null> => {
-    const b = await load(name);
-    return containerRate(sniffAudio(b), b);
-  };
-
-  test("the five containers that declare a rate must read back what decoding really gives", async () => {
-    for (const [file, sr] of [
-      ["tone.wav", 44100],
-      ["tone.mp3", 44100],
-      ["tone.flac", 44100],
-      ["tone-vorbis.ogg", 44100],
-      ["tone-opus.ogg", 48000],
-    ] as const)
-      expect([file, await rateOf(file)]).toEqual([file, sr]);
-  });
-
-  test("M4A/MP4 is not read (on HE-AAC the container states the core rate, and building from it drops the high band)", async () => {
-    expect(await rateOf("aac-lc.m4a")).toBeNull();
-    expect(await rateOf("he-aac.m4a")).toBeNull();
-    expect(await rateOf("alac.m4a")).toBeNull();
-  });
-
-  test("unrecognised containers and unreadable fields are always null (falling back to the default context)", async () => {
-    expect(await containerRate("SILK", new Uint8Array(64))).toBeNull();
-    expect(await containerRate("AAC/ADTS", new Uint8Array(64))).toBeNull();
-    expect(await containerRate("WAV", ascii("RIFFxxxxWAVE"))).toBeNull();
-    expect(await containerRate("MP3", new Uint8Array(0))).toBeNull();
-    const junk = new Uint8Array(1024);
-    for (let i = 0; i < junk.length; i++) junk[i] = (i * 37 + 11) & 0xff;
-    for (const head of ["WAV", "MP3", "FLAC", "OGG", "OGG/Opus", "M4A/MP4"])
-      expect([head, await containerRate(head, junk)]).toEqual([head, null]);
-  });
-
-  const frame = (version: number, layer: number, rateIdx: number): Uint8Array =>
-    bytes(0xff, 0xe0 | (version << 3) | (layer << 1) | 1, rateIdx << 2, 0);
-
-  const bySniff = (b: Uint8Array): Promise<number | null> => containerRate(sniffAudio(b), b);
-
-  test("mp3 frame headers: each version family has its own sample-rate ladder", async () => {
-    expect(await bySniff(frame(3, 1, 0))).toBe(44100);
-    expect(await bySniff(frame(3, 1, 1))).toBe(48000);
-    expect(await bySniff(frame(3, 1, 2))).toBe(32000);
-    expect(await bySniff(frame(2, 1, 0))).toBe(22050);
-    expect(await bySniff(frame(2, 1, 1))).toBe(24000);
-    expect(await bySniff(frame(2, 1, 2))).toBe(16000);
-    expect(await bySniff(frame(0, 1, 0))).toBe(11025);
-    expect(await bySniff(frame(0, 1, 1))).toBe(12000);
-    expect(await bySniff(frame(0, 1, 2))).toBe(8000);
-  });
-
-  test("reserved values in an mp3 frame header do not count", async () => {
-    expect(await bySniff(frame(1, 1, 0))).toBeNull();
-    expect(await containerRate("MP3", frame(3, 0, 0))).toBeNull();
-    expect(await bySniff(frame(3, 1, 3))).toBeNull();
-  });
-
-  test("the whole ID3 tag is skipped, so a fake sync inside it does not count", async () => {
-    const fake = frame(3, 1, 0);
-    const real = frame(3, 1, 1);
-    const tag = new Uint8Array(10 + fake.length);
-    tag.set(ascii("ID3"));
-    tag[3] = 3;
-    tag[7] = (fake.length >> 14) & 0x7f;
-    tag[8] = (fake.length >> 7) & 0x7f;
-    tag[9] = fake.length & 0x7f;
-    tag.set(fake, 10);
-
-    const file = new Uint8Array(tag.length + real.length);
-    file.set(tag);
-    file.set(real, tag.length);
-    expect(await containerRate(sniffAudio(file), file)).toBe(48000);
   });
 });

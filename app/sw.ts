@@ -28,11 +28,14 @@ const shell = new Map(files.map(([file, integrity]) => [
 ]));
 const cached = (request: RequestInfo) => caches.match(request, { cacheName, ignoreVary: true });
 
-async function navigate(request: Request): Promise<Response> {
-  const response = await fetch(request).catch(() => Response.error());
-  if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 500)) return response;
-  const fallback = await cached(base.href);
-  return fallback?.redirected ? new Response(fallback.body, fallback) : fallback ?? response;
+async function navigate(request: Request, url: URL): Promise<Response> {
+  const page = await cached(base.href);
+  if (!page) return fetch(request);
+  if (url.pathname === index.pathname) {
+    url.pathname = base.pathname;
+    return Response.redirect(url, 307);
+  }
+  return page.redirected ? new Response(page.body, page) : page;
 }
 
 scope.addEventListener("install", event => {
@@ -52,7 +55,8 @@ scope.addEventListener("install", event => {
 scope.addEventListener("activate", event => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.filter(key => key.startsWith(prefix) && key !== cacheName).map(key => caches.delete(key)));
+    await Promise.all(keys.filter(key => key !== cacheName && key.slice(0, key.lastIndexOf(":") + 1) === prefix)
+      .map(key => caches.delete(key)));
     await scope.clients.claim();
   })());
 });
@@ -64,7 +68,7 @@ scope.addEventListener("fetch", event => {
   const url = new URL(request.url);
   if (url.origin !== base.origin) return;
   if (request.mode === "navigate" && (url.pathname === base.pathname || url.pathname === index.pathname)) {
-    event.respondWith(navigate(request));
+    event.respondWith(navigate(request, url));
   } else if (shell.has(request.url)) {
     event.respondWith(cached(request).then(hit => hit ?? fetch(request)));
   }

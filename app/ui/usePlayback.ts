@@ -30,6 +30,11 @@ interface Session {
   frame: number;
 }
 
+interface PlaybackBuffer {
+  pcm: Samples;
+  clip: AudioBuffer;
+}
+
 function disconnect(session: Session, ended = false): void {
   cancelAnimationFrame(session.frame);
   session.frame = 0;
@@ -53,6 +58,7 @@ export function usePlayback(
   const [failed, setFailed] = useState<Meta | null>(null);
   const [wasBlocked, setWasBlocked] = useState(blocked);
   const context = useRef<AudioContext | null>(null);
+  const buffer = useRef<PlaybackBuffer | null>(null);
   const active = useRef<Session | null>(null);
   const position = useRef(0);
   const preview = useRef(false);
@@ -88,6 +94,7 @@ export function usePlayback(
     active.current = null;
     const pending = session !== null && session.clip === null;
     if (session) {
+      session.context.onstatechange = null;
       session.finishStart?.();
       disconnect(session, ended);
       session.clip = null;
@@ -96,15 +103,24 @@ export function usePlayback(
     if (!current) return;
     if (release || pending) {
       context.current = null;
+      buffer.current = null;
       void current.close().catch(() => {});
     } else if (session) {
       void current.suspend().catch(() => {
         if (context.current !== current || active.current) return;
         context.current = null;
+        buffer.current = null;
         void current.close().catch(() => {});
       });
     }
   }, []);
+
+  const pause = useCallback((release = false) => {
+    position.current = elapsed();
+    stop(release);
+    if (!preview.current) paint(position.current);
+    setPlaying(null);
+  }, [elapsed, paint, stop]);
 
   useLayoutEffect(() => {
     position.current = 0;
@@ -112,18 +128,15 @@ export function usePlayback(
     paint(0);
 
     const hide = () => {
-      position.current = elapsed();
       preview.current = false;
-      stop(true);
-      setPlaying(null);
-      paint(position.current);
+      pause(true);
     };
     window.addEventListener("pagehide", hide);
     return () => {
       window.removeEventListener("pagehide", hide);
       stop(true);
     };
-  }, [spec, elapsed, paint, stop]);
+  }, [spec, paint, pause, stop]);
 
   useLayoutEffect(() => {
     if (!blocked) return;
@@ -195,6 +208,11 @@ export function usePlayback(
     }
     active.current = session;
     setPlaying(meta);
+    session.context.onstatechange = () => {
+      if (active.current !== session) return;
+      const state = session.context.state;
+      if (state === "interrupted" || state === "closed") pause(true);
+    };
     const cancelled = new Promise<null>(resolve => {
       session.finishStart = () => resolve(null);
     });
@@ -214,18 +232,21 @@ export function usePlayback(
         return;
       }
 
-      const bufferRate = Math.min(SR_MAX, Math.max(SR_MIN, meta.sr));
-      const clip = session.context.createBuffer(1, pcm.length, bufferRate);
-      clip.copyToChannel(pcm, 0);
-      session.clip = clip;
-      play(session, clip);
+      if (buffer.current?.pcm !== pcm) {
+        const rate = Math.min(SR_MAX, Math.max(SR_MIN, meta.sr));
+        const clip = session.context.createBuffer(1, pcm.length, rate);
+        clip.copyToChannel(pcm, 0);
+        buffer.current = { pcm, clip };
+      }
+      session.clip = buffer.current.clip;
+      play(session, session.clip);
     } catch {
       if (active.current === session) fail();
     } finally {
       session.finishStart?.();
       session.finishStart = null;
     }
-  }, [audio, blocked, duration, fail, meta, paint, play, prepare, stop]);
+  }, [audio, blocked, duration, fail, meta, paint, pause, play, prepare, stop]);
 
   const toggle = useCallback(() => {
     if (blocked) return;
@@ -233,11 +254,8 @@ export function usePlayback(
       void start();
       return;
     }
-    position.current = elapsed();
-    stop();
-    if (!preview.current) paint(position.current);
-    setPlaying(null);
-  }, [blocked, elapsed, paint, start, stop]);
+    pause();
+  }, [blocked, pause, start]);
 
   const scrub = useCallback((ratio: number) => {
     if (blocked) return;

@@ -3,16 +3,24 @@ import { expect, type Page } from "@playwright/test";
 import { L, openDemo, test, timeline } from "./browser.ts";
 
 function watchPlayback(delayResume: boolean) {
-  const stats = { starts: 0, connected: 0, peak: 0, contexts: 0, waiting: false, startRatio: 0 };
+  const stats = { starts: 0, connected: 0, peak: 0, contexts: 0, buffers: 0, waiting: false, startRatio: 0 };
   Reflect.set(window, "playbackStats", stats);
   const Context = window.AudioContext;
   window.AudioContext = class extends Context {
+    #interrupted = false;
+
     constructor(options?: AudioContextOptions) {
       super(options);
       stats.contexts++;
+      Reflect.set(window, "interruptPlayback", () => {
+        this.#interrupted = true;
+        this.dispatchEvent(new Event("statechange"));
+        this.#interrupted = false;
+      });
     }
 
     override get state(): AudioContextState {
+      if (this.#interrupted) return "interrupted";
       return delayResume ? "suspended" : super.state;
     }
 
@@ -39,6 +47,11 @@ function watchPlayback(delayResume: boolean) {
       } finally {
         stats.contexts--;
       }
+    }
+
+    override createBuffer(channels: number, length: number, rate: number) {
+      stats.buffers++;
+      return super.createBuffer(channels, length, rate);
     }
 
     override createBufferSource() {
@@ -69,6 +82,7 @@ const stats = (page: Page) => page.evaluate(() => Reflect.get(window, "playbackS
   connected: number;
   peak: number;
   contexts: number;
+  buffers: number;
   waiting: boolean;
   startRatio: number;
 });
@@ -151,6 +165,43 @@ test("seeks by mouse and keyboard without starting a paused track", async ({ pag
   await page.getByRole("button", { name: L.clear, exact: true }).click();
   await expect(track).toBeHidden();
   await expect.poll(() => stats(page)).toMatchObject({ connected: 0, contexts: 0 });
+});
+
+test("reuses a paused buffer and releases playback on interruptions and page hide", async ({ page, site }) => {
+  await page.addInitScript(watchPlayback, false);
+  await openDemo(page, site.url);
+  const track = timeline(page);
+  const play = page.getByRole("button", { name: L.play, exact: true });
+  const pause = page.getByRole("button", { name: L.pause, exact: true });
+
+  await track.press("ArrowRight");
+  await play.click();
+  await expect.poll(() => stats(page)).toMatchObject({ starts: 1, buffers: 1, connected: 1, contexts: 1 });
+  await pause.click();
+  await expect.poll(() => stats(page)).toMatchObject({ connected: 0, contexts: 1 });
+  const paused = Number(await track.inputValue());
+
+  await play.click();
+  await expect.poll(() => stats(page)).toMatchObject({ starts: 2, buffers: 1, connected: 1, contexts: 1 });
+  expect(Math.abs((await stats(page)).startRatio * 100 - paused)).toBeLessThanOrEqual(0.5);
+  await page.evaluate(() => (Reflect.get(window, "interruptPlayback") as () => void)());
+  await expect(play).toBeVisible();
+  await expect.poll(() => stats(page)).toMatchObject({ starts: 2, connected: 0, contexts: 0 });
+
+  await play.click();
+  await expect.poll(() => stats(page)).toMatchObject({ starts: 3, buffers: 2, connected: 1, contexts: 1 });
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  });
+  await expect(play).toBeVisible();
+  await expect.poll(() => stats(page)).toMatchObject({ starts: 3, connected: 0, contexts: 0 });
+  const restored = Number(await track.inputValue());
+  expect(restored).toBeGreaterThanOrEqual(paused);
+
+  await play.click();
+  await expect.poll(() => stats(page)).toMatchObject({ starts: 4, buffers: 3, connected: 1, contexts: 1, peak: 1 });
+  expect(Math.abs((await stats(page)).startRatio * 100 - restored)).toBeLessThanOrEqual(0.5);
 });
 
 test("commits a fast drag even when capture or release coordinates are lost", async ({ page, site }) => {

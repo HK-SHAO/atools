@@ -76,12 +76,14 @@ describe("png metadata chunk", () => {
     }
   });
 
-  test("rejects corrupt metadata CRC and malformed PNG structure", async () => {
-    const good = await rgbaPng(new Uint8ClampedArray(8), 1, 2, "trusted");
+  test("discards corrupt metadata and rejects malformed PNG structure", async () => {
+    const pixels = new Uint8ClampedArray(8);
+    const good = await rgbaPng(pixels, 1, 2, "trusted");
     const corrupt = good.slice();
     const corruptAt = 33 + 8 + "spectrum\0trusted".length;
     corrupt[corruptAt] = corrupt[corruptAt]! ^ 1;
     expect(readMeta(corrupt)).toBeNull();
+    expect(await readRgbaPng(corrupt)).toEqual(pixels);
 
     const duplicate = Uint8Array.from([...SIGNATURE, ...IHDR, ...IHDR, ...IEND]);
     expect(readMeta(duplicate)).toBeNull();
@@ -94,9 +96,58 @@ describe("png metadata chunk", () => {
     ]);
     expect(readMeta(zeroWidth)).toBeNull();
   });
+
+  test("requires supported critical chunks and valid color headers", async () => {
+    const good = await rgbaPng(new Uint8ClampedArray(4), 1, 1, "valid");
+    const withChunk = (type: string, data: number[]) =>
+      Uint8Array.from([...good.subarray(0, 33), ...chunk(type, data), ...good.subarray(33)]);
+    expect(inspectPng(withChunk("vpAg", [1]))).not.toBeNull();
+    expect(inspectPng(withChunk("VpAg", [1]))).toBeNull();
+    expect(inspectPng(withChunk("vp1g", [1]))).toBeNull();
+    const header = [...good.subarray(16, 29)];
+    header[8] = 4;
+    expect(inspectPng(Uint8Array.from([
+      ...SIGNATURE, ...chunk("IHDR", header), ...good.subarray(33),
+    ]))).toBeNull();
+  });
+
+  test("reads split IDAT data and caps total chunk traversal", async () => {
+    const pixels = Uint8ClampedArray.of(20, 40, 60, 255);
+    const good = await rgbaPng(pixels, 1, 1, "valid");
+    const idat = 33 + 12 + "spectrum\0valid".length;
+    const body = good.subarray(idat + 8, good.length - IEND.length - 4);
+    const split = Uint8Array.from([
+      ...good.subarray(0, idat),
+      ...chunk("IDAT", []),
+      ...Array.from(body, byte => chunk("IDAT", [byte])).flat(),
+      ...IEND,
+    ]);
+    expect(await readRgbaPng(split)).toEqual(pixels);
+
+    const empty = chunk("vpAg", []);
+    const extra = 65_536 * empty.length;
+    const crowded = new Uint8Array(good.length + extra);
+    crowded.set(good.subarray(0, idat));
+    for (let i = idat; i < idat + extra; i += empty.length) crowded.set(empty, i);
+    crowded.set(good.subarray(idat), idat + extra);
+    expect(inspectPng(crowded)).toBeNull();
+  });
 });
 
 describe("indexed ramp", () => {
+  test("requires a palette and leaves transparency to the image decoder", async () => {
+    const palette = Uint8Array.from([...RAMP.subarray(0, 3), ...RAMP.subarray(255 * 3, 256 * 3)]);
+    const good = await indexedPng(Uint8Array.of(0, 1), 2, 1, 1, palette, "valid");
+    const afterPalette = 33 + 12 + palette.length;
+    const without = Uint8Array.from([...good.subarray(0, 33), ...good.subarray(afterPalette)]);
+    expect(inspectPng(without)).toBeNull();
+    const transparent = Uint8Array.from([
+      ...good.subarray(0, afterPalette), ...chunk("tRNS", [255, 0]), ...good.subarray(afterPalette),
+    ]);
+    expect(inspectPng(transparent)).not.toBeNull();
+    expect(await readIndexedRamp(transparent)).toBeNull();
+  });
+
   test("a damaged optional phase-cue chunk leaves the magnitudes readable", async () => {
     const palette = Uint8Array.from([...RAMP.subarray(0, 3), ...RAMP.subarray(255 * 3, 256 * 3)]);
     const cues = Uint8Array.of(17, 83, 51);

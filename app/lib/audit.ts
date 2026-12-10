@@ -73,7 +73,7 @@ export async function evaluateRow(
   const identical = sameSpectrum(spec, back);
   const y = identical && reuse ? reuse : await synthesise(back, alive, report);
   if (alive && !alive()) throw new Aborted();
-  const m = spec.meta.exact ? compare(ref, y, !identical) : null;
+  const m = spec.meta.exact ? compare(ref, y, false) : null;
   const lsd = m?.lsd ?? spectralDistance(ref, y).lsd;
   return {
     snr: m ? Math.round(m.snr * 10) / 10 : null,
@@ -81,22 +81,6 @@ export async function evaluateRow(
     lsd: Math.round(lsd * 10) / 10,
     identical,
   };
-}
-
-async function one(
-  kind: LossKind,
-  ref: Samples,
-  spec: Spectrum,
-  blob: Blob,
-  fileName: string,
-  reuse: Samples | null,
-  alive?: () => boolean,
-  report?: (p: number) => void,
-): Promise<LossRow> {
-  const back = (await imageToSpectrum(blob, fileName)).spec;
-  if (alive && !alive()) throw new Aborted();
-  const row = await evaluateRow(ref, spec, back, reuse, alive, report);
-  return { ...row, kind };
 }
 
 export async function audit(
@@ -120,18 +104,15 @@ export async function audit(
     if (alive && !alive()) throw new Aborted();
     if (!blob) continue;
     const fileName = kind === "lossy" ? own.replace(/\.png$/i, ".jpg") : own;
-    out.push(
-      await one(
-        kind,
-        ref,
-        spec,
-        blob,
-        fileName,
-        i === 0 ? (cached ?? null) : null,
-        alive,
-        p => onProgress?.((i + p) / cases.length),
-      ),
-    );
+    const decoded = await imageToSpectrum(blob, fileName).catch(error => {
+      if (kind === "original") throw error;
+      return null;
+    });
+    if (alive && !alive()) throw new Aborted();
+    if (!decoded) continue;
+    const row = await evaluateRow(ref, spec, decoded.spec, kind === "original" ? cached ?? null : null,
+      alive, p => onProgress?.((i + p) / cases.length));
+    out.push({ ...row, kind });
   }
   onProgress?.(1);
   return out;

@@ -1,8 +1,8 @@
-import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Samples } from "../lib/arrays";
 import type { LossRow } from "../lib/audit";
 import { t, type Key } from "../lib/i18n";
-import { hasStrongPhase, type Spectrum } from "../lib/spectrum";
+import { hasStrongPhase, type Meta, type Spectrum } from "../lib/spectrum";
 import { wavFile } from "../lib/wav";
 import { Fold } from "./Fold";
 import { ParamPanel } from "./ParamPanel";
@@ -97,27 +97,58 @@ export function Workbench({ project, onEnc, restore, stage, hint, onClear }: Pro
   const audioSource = project.kind === "audio" ? project : null;
   const audit = useAudit(audioSource?.ref ?? null, spec, audioSource?.image ?? null, name, busy, audioFine ? null : audio);
   const wav = useRef<{ pcm: Samples; blob: Blob } | null>(null);
-  const pendingSave = useRef<symbol | null>(null);
+  const pendingSave = useRef<AbortController | null>(null);
+  const [save, setSave] = useState<{ meta: Meta; kind: "packing" | "error" } | null>(null);
+  const packing = save?.meta === meta && save.kind === "packing";
 
-  useLayoutEffect(() => () => {
+  const stopSave = useCallback(() => {
+    pendingSave.current?.abort();
     pendingSave.current = null;
-    wav.current = null;
-  }, [spec]);
+  }, []);
+  useLayoutEffect(() => {
+    const hide = () => {
+      stopSave();
+      wav.current = null;
+      setSave(null);
+    };
+    window.addEventListener("pagehide", hide);
+    return () => {
+      window.removeEventListener("pagehide", hide);
+      stopSave();
+      wav.current = null;
+    };
+  }, [spec, stopSave]);
   useLayoutEffect(() => {
     if (wav.current?.pcm !== audio) wav.current = null;
   }, [audio]);
+  useLayoutEffect(() => {
+    if (!blocked || !pendingSave.current) return;
+    stopSave();
+    setSave(null);
+  }, [blocked, stopSave]);
 
   async function saveAudio() {
     if (busy || pendingSave.current) return;
-    const id = Symbol();
-    pendingSave.current = id;
+    const task = new AbortController();
+    pendingSave.current = task;
+    setSave(null);
     try {
       const pcm = audio ?? await prepare();
-      if (!pcm || pendingSave.current !== id) return;
-      if (wav.current?.pcm !== pcm) wav.current = { pcm, blob: new Blob([wavFile(pcm, meta.sr)], { type: "audio/wav" }) };
+      if (!pcm || task.signal.aborted) return;
+      if (wav.current?.pcm !== pcm) {
+        setSave({ meta, kind: "packing" });
+        const blob = await wavFile(pcm, meta.sr, task.signal);
+        if (task.signal.aborted) return;
+        wav.current = { pcm, blob };
+      }
       download(wav.current.blob, `${name.replace(/\.[^.]+$/, "") || "spectrum"}.wav`);
+    } catch {
+      if (!task.signal.aborted) setSave({ meta, kind: "error" });
     } finally {
-      if (pendingSave.current === id) pendingSave.current = null;
+      if (pendingSave.current === task) {
+        pendingSave.current = null;
+        setSave(current => current?.kind === "packing" ? null : current);
+      }
     }
   }
 
@@ -193,8 +224,8 @@ export function Workbench({ project, onEnc, restore, stage, hint, onClear }: Pro
               </button>
             )}
             <button type="button" className={audioSource ? "act" : "act primary"}
-              aria-disabled={busy} onClick={() => void saveAudio()}>
-              {t("saveAudio")}
+              aria-disabled={busy || packing} aria-live="polite" onClick={() => void saveAudio()}>
+              {t(packing ? "savingWav" : "saveAudio")}
             </button>
             {!audioSource && refine}
           </div>
@@ -202,6 +233,7 @@ export function Workbench({ project, onEnc, restore, stage, hint, onClear }: Pro
 
         {hint && <p className="muted" role="status">{hint}</p>}
         {playback.error && <p className="notice error" role="alert">{playback.error}</p>}
+        {save?.meta === meta && save.kind === "error" && <p className="notice error" role="alert">{t("errSaveAudio")}</p>}
 
         {audioSource && (
           <Fold label={t("quality")} className="quality" onClose={audit.cancel}>

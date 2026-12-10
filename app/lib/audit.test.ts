@@ -4,6 +4,7 @@ import type { Samples } from "./arrays";
 import { attachKernel, loadDsp } from "./dsp";
 import { audit, evaluateRow, sameSpectrum } from "./audit";
 import { spectrumToPng } from "./image";
+import { align } from "./metric";
 import { VOICE } from "./params";
 import { resample } from "./resample";
 import { encode, synthesise } from "./spectrum";
@@ -73,6 +74,19 @@ describe("PNG quality comparison", () => {
     expect(row.lsd).toBeGreaterThanOrEqual(0);
   });
 
+  test("reports a reconstruction delay in the waveform score", async () => {
+    const pcm = signal(SR, SR);
+    const late = new Float32Array(pcm.length);
+    late.set(pcm.subarray(0, pcm.length - 113), 113);
+    const settings = { ...VOICE, mode: "exact" } as const;
+    const spec = await encode(pcm, SR, settings);
+    const back = await encode(late, SR, settings);
+    expect(align(pcm, await synthesise(back), 512).corr).toBeGreaterThan(0.99);
+    const row = await evaluateRow(pcm, spec, back, null);
+    expect(row.identical).toBe(false);
+    expect(row.corr).toBeLessThan(0.9);
+  });
+
   test("a native recoding failure leaves the original verification available", async () => {
     const pcm = signal(SR, SR);
     const spec = await encode(pcm, SR, { ...VOICE, mode: "exact" });
@@ -84,6 +98,28 @@ describe("PNG quality comparison", () => {
       const rows = await audit(pcm, spec, png, "wide");
       expect(bitmap).toHaveBeenCalledTimes(2);
       expect(rows).toMatchObject([{ kind: "original", identical: true }]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test("an unreadable recoded variant leaves the original verification available", async () => {
+    const pcm = signal(SR, SR);
+    const spec = await encode(pcm, SR, VOICE);
+    const png = await spectrumToPng(spec);
+    const close = vi.fn();
+    vi.stubGlobal("createImageBitmap", async () => ({ width: 320, height: 513, close }));
+    vi.stubGlobal("OffscreenCanvas", class {
+      getContext() {
+        return { drawImage() {} };
+      }
+      async convertToBlob({ type }: { type: string }) {
+        return new Blob([], { type });
+      }
+    });
+    try {
+      await expect(audit(pcm, spec, png, "unreadable")).resolves.toMatchObject([{ kind: "original", identical: true }]);
+      expect(close).toHaveBeenCalledTimes(2);
     } finally {
       vi.unstubAllGlobals();
     }

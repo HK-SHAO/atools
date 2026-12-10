@@ -15,8 +15,8 @@ Deploy `dist/` as static files over HTTPS. Preserve the output paths and bytes, 
 
 For Cloudflare Workers static assets, run `pnpm deploy` with an authenticated Wrangler session. Keep automatic analytics and script injection disabled so the deployment matches the content security policy in `dist/_headers`.
 
-When updating the pinned MoonBit version or bundled codecs, refresh the corresponding source links and notices in [`licenses/embedded.md`](../licenses/embedded.md).
+When updating MoonBit, refresh the compiler and core archive checksums in the [CI workflow](../.github/workflows/ci.yml). Update [`licenses/embedded.md`](../licenses/embedded.md) when changing MoonBit or a bundled codec.
 
-Browser checks exercise Chromium, Firefox, and WebKit. Spectrum uses module Workers, WebAssembly SIMD, Web Audio, OffscreenCanvas, Compression Streams, and modern CSS. AAC and ALAC decoding depend on the browser and operating system. Offline use requires a service worker and a secure context.
+Browser checks exercise Chromium, Firefox, and WebKit. Spectrum uses module Workers, WebAssembly SIMD, Web Audio, resizable ArrayBuffers, OffscreenCanvas, Compression Streams, and modern CSS. AAC and ALAC decoding depend on the browser and operating system. Offline use requires a service worker and a secure context.
 
 See the [browser and benchmark commands](../bench/README.md) for release verification.

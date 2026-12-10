@@ -203,8 +203,8 @@ describe("PNG round trips", () => {
     expect([...spec.levels]).toEqual([0, 255, 0, 255]);
   });
 
-  test("an exact PNG can exceed the browser canvas width", async () => {
-    const frames = 33_000;
+  test("an exact PNG round trips at the maximum encoded width", async () => {
+    const frames = 65_535;
     const bins = 2;
     const count = frames * bins;
     const meta: Meta = {
@@ -381,6 +381,23 @@ describe("PNG round trips", () => {
     };
     const bytes = await rgbaPng(new Uint8ClampedArray(32_000 * 4), 1, 32_000, metaToText(meta));
     await expect(imageToSpectrum(new Blob([bytes]), "crossed.png")).rejects.toThrow(t("errImageGeometry"));
+  });
+
+  test("transparent legacy pixels carry neither magnitude nor phase", async () => {
+    const meta: Meta = {
+      sr: 8000, win: 256, hop: 64, frames: 2, bins: 2,
+      samples: 128, bits: 0, ref: 0, exact: true,
+    };
+    const pixels = Uint8ClampedArray.of(
+      255, 255, 255, 0, 255, 255, 255, 255,
+      255, 255, 255, 0, 255, 255, 255, 255,
+      255, 128, 0, 0, 255, 128, 0, 255,
+      255, 128, 0, 0, 255, 128, 0, 255,
+    );
+    const bytes = await rgbaPng(pixels, 2, 4, metaToText(meta));
+    const { spec } = await imageToSpectrum(new Blob([bytes]), "transparent.png");
+    expect(spec.levels).toEqual(Uint8Array.of(0, 0, 255, 255));
+    expect(spec.phaseW).toEqual(Uint8Array.of(0, 0, 255, 255));
   });
 
   test("legacy phase with spatial off-ring contamination is retained only as a local prior", async () => {

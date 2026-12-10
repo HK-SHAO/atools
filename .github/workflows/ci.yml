@@ -29,10 +29,24 @@ jobs:
         with:
           cache: true
       - name: Install MoonBit
+        env:
+          MOON_HOME: ${{ runner.temp }}/moon
         run: |
-          curl -fsSL https://cli.moonbitlang.com/install/unix.sh -o "$RUNNER_TEMP/install-moon.sh"
-          bash "$RUNNER_TEMP/install-moon.sh" "$(cat .moon-version)"
-          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          moon_version=$(sed 's/+/%2B/g' .moon-version)
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o moonbit.tar.gz "https://cli.moonbitlang.com/binaries/$moon_version/moonbit-linux-x86_64.tar.gz"
+          curl -fsSL --retry 3 -o moon-core.tar.gz "https://cli.moonbitlang.com/cores/core-$moon_version.tar.gz"
+          sha256sum -c <<'SUMS'
+          bfc70b6806cc3f4bee8a15ef5ead4b74f152982801168cee663de4cc77d2d4ca  moonbit.tar.gz
+          34512ac4ba2847b4c372424dd068baf82a862a7c103bedac259f5b977cff8b64  moon-core.tar.gz
+          SUMS
+          mkdir -p "$MOON_HOME"
+          tar -xzf moonbit.tar.gz -C "$MOON_HOME"
+          tar -xzf moon-core.tar.gz -C "$MOON_HOME/lib"
+          chmod +x "$MOON_HOME"/bin/* "$MOON_HOME/bin/internal/tcc"
+          PATH="$MOON_HOME/bin:$PATH" moon -C "$MOON_HOME/lib/core" bundle --warn-list -a --all
+          echo "MOON_HOME=$MOON_HOME" >> "$GITHUB_ENV"
+          echo "$MOON_HOME/bin" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile
       - run: pnpm audit --audit-level high
       - run: pnpm check

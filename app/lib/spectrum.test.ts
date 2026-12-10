@@ -437,6 +437,16 @@ describe("shape", () => {
     expect(tuned.frames * tuned.bins * BANDS).toBeLessThanOrEqual(MAX_PIXELS);
   });
 
+  test("chooses the highest rate when the bandwidth cut changes the pixel budget", () => {
+    const sourceRate = 96_000;
+    const samples = 15_058_823;
+    const enc = { ...VOICE, sr: 51_000, fmax: 25_499, fineness: 1 } as const;
+    const fit = fitEncode(enc, sourceRate, samples);
+    expect(fit.enc).toEqual({ ...enc, sr: 50_999 });
+    expect(() => shapeFor(fit.enc, fit.enc.sr, resampledLength(samples, sourceRate, fit.enc.sr))).not.toThrow();
+    expect(() => shapeFor(enc, enc.sr, resampledLength(samples, sourceRate, enc.sr))).toThrow();
+  });
+
   test("budget holds for sane lengths", () => {
     for (const seconds of [0.2, 1, 5, 30]) {
       const s = shapeFor(VOICE, 8000, 8000 * seconds);

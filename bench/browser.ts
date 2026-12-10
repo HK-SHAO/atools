@@ -13,7 +13,7 @@ interface Site {
   url: string;
   stop: () => Promise<void>;
   update: (variant?: "next" | "damaged") => void;
-  failNavigation: (status: number) => void;
+  blockNavigation: (blocked: boolean) => void;
 }
 
 export const test = base.extend<{ site: Site; basePath: string }>({
@@ -40,7 +40,7 @@ export const test = base.extend<{ site: Site; basePath: string }>({
     ));
     if (!headers["Content-Security-Policy"]) throw new Error("Production CSP is missing");
     let updated: "next" | "damaged" | null = null;
-    let failedNavigation = 0;
+    let blockedNavigation = false;
     const server = await preview({
       configFile: false,
       root,
@@ -52,10 +52,8 @@ export const test = base.extend<{ site: Site; basePath: string }>({
         name: "browser-fixture",
         configurePreviewServer({ middlewares }) {
           middlewares.use((req, res, next) => {
-            if (failedNavigation && req.url === basePath) {
-              res.writeHead(failedNavigation, { "Content-Type": "text/html", "Cache-Control": "no-store" });
-              res.end("<!doctype html><title>Origin error</title>");
-            } else if (updated && req.url === `${basePath}sw.js`) {
+            if (blockedNavigation && new URL(req.url ?? "", "http://localhost").pathname === basePath) return;
+            if (updated && req.url === `${basePath}sw.js`) {
               res.writeHead(200, { "Content-Type": "text/javascript", "Cache-Control": "no-store" });
               res.end(updated === "damaged" ? `${nextWorker}\n// incomplete deployment\n` : nextWorker);
             } else if (req.url === `${basePath}index.html`) {
@@ -85,7 +83,7 @@ export const test = base.extend<{ site: Site; basePath: string }>({
       await use({
         url, stop,
         update: (variant = "next") => { updated = variant; },
-        failNavigation: status => { failedNavigation = status; },
+        blockNavigation: blocked => { blockedNavigation = blocked; },
       });
     } finally {
       await stop();

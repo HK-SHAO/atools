@@ -102,7 +102,7 @@ export function bindPointerSeek(surface: HTMLElement, handlers: SeekHandlers) {
       if (drag?.id === end.pointerId) cancel();
     }, options);
     window.addEventListener("pointerdown", next => {
-      if (next.isPrimary && next.pointerType === drag?.type) cancel();
+      if (next.pointerType === drag?.type && (next.isPrimary || next.pointerType === "touch")) cancel();
     }, options);
     window.addEventListener("keydown", key => {
       if (key.key !== "Escape") return;

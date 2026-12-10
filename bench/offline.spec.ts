@@ -15,13 +15,14 @@ for (const mount of ["/", "/tools/spectrum/"]) {
       });
       const prefix = `atools:${mount}sw.js:`;
       const unrelated = mount === "/" ? "atools:/tools/spectrum/sw.js:other" : "atools:/sw.js:other";
+      const nested = `${prefix}/sw.js:other`;
       await page.goto(new URL("cache-control.html", site.url).href);
-      await page.evaluate(async ({ prefix, unrelated }) => {
-        await Promise.all([caches.open(`${prefix}stale`), caches.open(unrelated), caches.open("other-app")]);
-      }, { prefix, unrelated });
+      await page.evaluate(async names => { await Promise.all(names.map(name => caches.open(name))); }, [
+        `${prefix}stale`, unrelated, nested, "other-app",
+      ]);
       await page.goto(site.url);
       await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
-      await expect.poll(() => page.evaluate(() => caches.keys())).toEqual(expect.arrayContaining([unrelated, "other-app"]));
+      await expect.poll(() => page.evaluate(() => caches.keys())).toEqual(expect.arrayContaining([unrelated, nested, "other-app"]));
       expect(await page.evaluate(() => caches.keys())).not.toContain(`${prefix}stale`);
 
       const skillURL = new URL("skills/spectrum/SKILL.md", site.url).href;
@@ -45,11 +46,15 @@ for (const mount of ["/", "/tools/spectrum/"]) {
         };
       });
       expect(manifest).toMatchObject({ type: expect.stringContaining("manifest+json"), scope: mount, start: mount, display: "standalone", icons: [true, true] });
-      const assets = () => page.evaluate(async prefix => {
-        const key = (await caches.keys()).find(name => name.startsWith(prefix));
+      const releaseKeys = () => page.evaluate(prefix =>
+        caches.keys().then(keys => keys.filter(key =>
+          key.startsWith(prefix) && /^[0-9a-f]{24}$/.test(key.slice(prefix.length)))), prefix);
+      const [current] = await releaseKeys();
+      expect(current).toBeDefined();
+      const assets = () => page.evaluate(async key => {
         if (!key) return [];
         return (await (await caches.open(key)).keys()).map(request => new URL(request.url).pathname);
-      }, prefix);
+      }, current);
       expect(await assets()).toEqual(expect.arrayContaining([
         mount, expect.stringMatching(/\.wasm$/), expect.stringMatching(/\.css$/),
         expect.stringMatching(/\.webmanifest$/), expect.stringMatching(/\.js$/),
@@ -63,15 +68,12 @@ for (const mount of ["/", "/tools/spectrum/"]) {
 
       await expect.poll(assets).toContainEqual(expect.stringMatching(/\.ogg$/));
 
-      site.failNavigation(503);
-      await page.reload();
+      site.blockNavigation(true);
+      await page.reload({ timeout: 5000 });
       await expect(page.getByRole("button", { name: L.demo })).toBeVisible();
-      site.failNavigation(404);
-      expect((await page.reload())?.status()).toBe(404);
-      site.failNavigation(0);
-      await page.reload();
-      await page.goto(new URL("index.html", site.url).href);
-      await expect(page).toHaveURL(site.url);
+      await page.goto(new URL("index.html?source=test", site.url).href, { timeout: 5000 });
+      await expect(page).toHaveURL(`${site.url}?source=test`);
+      site.blockNavigation(false);
 
       const install = () => page.evaluate(async () => {
         const registration = await navigator.serviceWorker.ready;
@@ -86,13 +88,9 @@ for (const mount of ["/", "/tools/spectrum/"]) {
         await registration.update();
         return result;
       });
-      const current = (await page.evaluate(() => caches.keys())).find(key => key.startsWith(prefix));
-      expect(current).toBeDefined();
       site.update("damaged");
       expect(await install()).toBe("redundant");
-      await expect.poll(async () =>
-        (await page.evaluate(() => caches.keys())).filter(key => key.startsWith(prefix)),
-      ).toEqual([current]);
+      await expect.poll(releaseKeys).toEqual([current]);
       site.update();
       expect(await install()).toBe("installed");
       await expect.poll(() => page.evaluate(async () => Boolean((await navigator.serviceWorker.ready).waiting))).toBe(true);

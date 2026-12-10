@@ -55,6 +55,28 @@ test("fits a narrow viewport and separates touch seeking from playback", async (
   await expect(dialog).toBeHidden();
 });
 
+test("reflows phase verification at 200% text size", async ({ page, site }) => {
+  await openDemo(page, site.url);
+  await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  await page.getByRole("radio", { name: L.exact }).check();
+  await page.getByRole("button", { name: L.apply, exact: true }).tap();
+  await expect(page.getByText(L.storeExact, { exact: true })).toBeVisible();
+  await page.locator(".quality > summary").tap();
+  await page.getByRole("button", { name: L.verify, exact: true }).tap();
+  const table = page.getByRole("table", { name: L.quality });
+  await expect(table.getByRole("rowheader", { name: L.case, exact: true })).toBeVisible();
+  expect(await table.evaluate(element => ({
+    fontSize: getComputedStyle(document.documentElement).fontSize,
+    pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    tableOverflow: Math.ceil(element.getBoundingClientRect().right - element.parentElement!.getBoundingClientRect().right),
+  }))).toEqual({ fontSize: "32px", pageOverflow: 0, tableOverflow: 0 });
+
+  await page.locator(".more > summary").tap();
+  const start = await page.getByRole("spinbutton", { name: L.rangeFromAria }).boundingBox();
+  const end = await page.getByRole("spinbutton", { name: L.rangeToAria }).boundingBox();
+  expect(end!.y).toBeGreaterThanOrEqual(start!.y + start!.height);
+});
+
 test("commits a horizontal touch scrub, handles cancellation, and allows vertical scrolling", async ({ browserName, context, page, site }) => {
   test.skip(browserName !== "chromium", "Playwright exposes continuous trusted touch input through Chromium CDP");
   await openDemo(page, site.url);
@@ -85,6 +107,13 @@ test("commits a horizontal touch scrub, handles cancellation, and allows vertica
     await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
     await expect(track).toHaveValue(before);
     await expect(page.getByRole("button", { name: L.play, exact: true })).toBeVisible();
+
+    const first = { x: box.x + 30, y, id: 1 };
+    const second = { x: box.x + box.width * 0.75, y, id: 2 };
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [first] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [first, second] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect(track).toHaveValue(before);
 
     await page.locator("details.more > summary").tap();
     await page.setViewportSize({ width: 320, height: 460 });

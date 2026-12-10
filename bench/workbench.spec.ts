@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { expect, type Page } from "@playwright/test";
 import { signatureTicketOffset } from "../app/lib/export-signature.ts";
 import { inspectPng } from "../app/lib/png.ts";
+import { wavFile } from "../app/lib/wav.ts";
 import { L, openDemo, test, timeline } from "./browser.ts";
 
 const fixture = (name: string) => resolve(import.meta.dirname, "../fixtures", name);
@@ -323,6 +324,54 @@ test("cancels a pending WAV save and retries with one click", async ({ page, sit
   expect(wav.name).toBe("tone.wav");
   expect(wav.bytes.toString("ascii", 8, 12)).toBe("WAVE");
   expect(names).toEqual(["tone.wav"]);
+});
+
+test("abandons WAV packing on page hide and can download the same audio after return", async ({ page, site }) => {
+  const samples = 290_001;
+  const file = await wavFile(new Float32Array(samples).fill(0.1), 48_000);
+  const names: string[] = [];
+  page.on("download", next => names.push(next.suggestedFilename()));
+  await page.goto(site.url);
+  await picker(page).setInputFiles(tone("long.wav", Buffer.from(await file.arrayBuffer())));
+  await expect(timeline(page)).toBeVisible();
+  await page.evaluate(() => {
+    const Channel = window.MessageChannel;
+    const held = { message: false, closed: 0 };
+    Reflect.set(window, "heldWave", held);
+    window.MessageChannel = class extends Channel {
+      constructor() {
+        super();
+        if (held.message) return;
+        this.port1.postMessage = () => { held.message = true; };
+        for (const port of [this.port1, this.port2]) {
+          const close = port.close.bind(port);
+          port.close = () => {
+            held.closed++;
+            close();
+          };
+        }
+      }
+    };
+  });
+
+  const save = button(page, L.saveAudio);
+  await save.click();
+  await expect(button(page, L.savingWav)).toBeDisabled();
+  await expect.poll(() => page.evaluate(() => Reflect.get(window, "heldWave")))
+    .toMatchObject({ message: true, closed: 0 });
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  });
+  await expect(save).toBeEnabled();
+  expect(await page.evaluate(() => Reflect.get(window, "heldWave"))).toEqual({ message: true, closed: 2 });
+
+  const wav = await download(page, L.saveAudio);
+  expect(wav.name).toBe("long.wav");
+  expect(wav.bytes.toString("ascii", 8, 12)).toBe("WAVE");
+  expect(wav.bytes.readUInt32LE(40)).toBe(samples * 3);
+  expect(wav.bytes.length).toBe(44 + samples * 3 + 1);
+  expect(names).toEqual(["long.wav"]);
 });
 
 test("keeps keyboard focus and preserves the current work when a replacement fails", async ({ page, site }) => {

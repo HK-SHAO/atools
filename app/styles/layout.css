@@ -38,6 +38,7 @@
 
 main {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   padding-block: var(--space-5);
 }
 

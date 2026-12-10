@@ -1,6 +1,6 @@
 # Architecture
 
-Spectrum is a static PWA. The main thread handles file selection, native audio decoding, playback, and rendering. A module Worker handles fallback audio decoding, resampling, STFT, image conversion, reconstruction, and verification. The Worker alone loads the MoonBit Wasm kernel.
+Spectrum is a static PWA. The main thread handles file selection, playback, rendering, and Web Audio decoding for WAV and browser-provided formats. A module Worker decodes MP3, FLAC, Ogg Vorbis, Opus, and AMR incrementally. It also handles resampling, STFT, image conversion, reconstruction, and verification. The Worker alone loads the MoonBit Wasm kernel.
 
 ```text
 Audio / image → React and Web Audio → Pipeline Worker → MoonBit Wasm
@@ -14,7 +14,7 @@ The workbench publishes one completed result at a time. Settings are edited loca
 
 `app/lib/dsp.ts` checks the Wasm ABI version and memory layout. The kernel owns FFT plans and job storage. JavaScript borrows typed views while the owning slot or job is open and reacquires them after a call or yield that could grow memory. Compact restoration stages byte levels and a magnitude table once, then reuses the same job for phase initialization and synthesis.
 
-The service worker verifies each precached response against the build. It serves the active release's HTML and assets together until its tabs close and the next release takes control. Each deployment path has a separate cache.
+The service worker verifies each precached response against the build. It opens the workbench from cache, so startup does not wait for the network. The HTML and assets stay on the same release until its tabs close and the next release takes control. Each deployment path has a separate cache.
 
 | Path | Responsibility |
 | --- | --- |

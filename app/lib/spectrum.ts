@@ -8,6 +8,7 @@ import { repairMagnitude, TUNE, type PhaseAnchor } from "./phase.ts";
 import { resampledLength } from "./resample.ts";
 import { rtisiLa, type Band } from "./rtisi.ts";
 import { Frames, overlapGain, padOf, uncovered } from "./stft.ts";
+import { yieldTask } from "./yield-task.ts";
 
 export const BANDS = 2;
 
@@ -89,17 +90,6 @@ interface Shape {
   samples: number;
 }
 
-const yieldNow = (): Promise<void> =>
-  new Promise(done => {
-    const chan = new MessageChannel();
-    chan.port2.onmessage = () => {
-      chan.port1.close();
-      chan.port2.close();
-      done();
-    };
-    chan.port1.postMessage(0);
-  });
-
 const pow2 = (n: number): number => {
   let v = MIN_WIN;
   while (v < n && v < MAX_WIN) v *= 2;
@@ -163,16 +153,13 @@ function highestFit(
   lo: number,
   hi: number,
 ): number | null {
-  const at = (sr: number): number => resampledLength(Math.max(0, srcSamples), src, sr);
-  if (lo > hi || !fits(e, lo, at(lo))) return null;
-  let a = lo;
-  let b = hi;
-  while (a < b) {
-    const m = a + ((b - a + 1) >> 1);
-    if (fits(e, m, at(m))) a = m;
-    else b = m - 1;
+  for (let rate = hi; rate >= lo;) {
+    const { hop, bins, bands } = planOf(e, rate);
+    const limit = Math.min(MAX_SAMPLES, maxFramesFor(bins, bands) * hop - 1);
+    if (resampledLength(srcSamples, src, rate) <= limit) return rate;
+    rate = Math.min(rate - 1, Math.ceil((limit + 0.5) * src / srcSamples) - 1);
   }
-  return a;
+  return null;
 }
 
 export function fitEncode(
@@ -294,7 +281,7 @@ export async function encode(
       if ((f & 15) === 15 && Date.now() >= next) {
         if (alive && !alive()) throw new Aborted();
         onProgress?.((f + 1) / frames);
-        if (alive) await yieldNow();
+        if (alive) await yieldTask();
         if (alive || onProgress) ({ re, im } = core.data());
         next = Date.now() + SLICE_MS;
       }
@@ -353,7 +340,7 @@ async function synthesisePrecise(
       if ((f & 15) === 15 && Date.now() >= next) {
         if (alive && !alive()) throw new Aborted();
         onProgress?.((f + 1) / frames);
-        if (alive) await yieldNow();
+        if (alive) await yieldTask();
         if (alive || onProgress) ({ re, im } = core.data());
         next = Date.now() + SLICE_MS;
       }
@@ -420,7 +407,7 @@ async function synthesiseExact(
       if (Date.now() >= next) {
         if (alive && !alive()) throw new Aborted();
         onProgress?.((f + 1) / frames);
-        await yieldNow();
+        await yieldTask();
         ({ re, im } = core.data());
         next = Date.now() + SLICE_MS;
       }
@@ -546,7 +533,7 @@ async function glRefine(
         writtenUntil = start + win;
         if (alive && (f & 31) === 31 && Date.now() >= next) {
           onProgress?.((it + (f + 1) / (frames + 1)) / iters);
-          await yieldNow();
+          await yieldTask();
           if (!alive()) throw new Aborted();
           ({ re, im } = core.data());
           next = Date.now() + SLICE_MS;
@@ -561,7 +548,7 @@ async function glRefine(
       onProgress?.((it + 1) / iters);
       if (alive && !alive()) throw new Aborted();
       if (Date.now() >= next) {
-        await yieldNow();
+        await yieldTask();
         if (alive && !alive()) throw new Aborted();
         next = Date.now() + SLICE_MS;
       }
@@ -595,7 +582,7 @@ function restoreMagnitude(
       if (alive && !alive()) throw new Aborted();
       onProgress?.((m / total) * end);
       return (async () => {
-        await yieldNow();
+        await yieldTask();
         next = Date.now() + SLICE_MS;
       })();
     },
@@ -654,7 +641,7 @@ export async function synthesise(
     const checkpoint = alive || onProgress ? (p: number) => {
       if (alive && !alive()) throw new Aborted();
       onProgress?.(p);
-      if (alive && p < 1) return yieldNow();
+      if (alive && p < 1) return yieldTask();
     } : undefined;
     return repairPrecision(spec, { ...precision, valid: precision.valid }, quality === "fine" ? 3 : 1, checkpoint);
   }

@@ -3,11 +3,13 @@ import { RAMP } from "./palette.ts";
 
 const SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 const MAX_SIDE = 65_535;
+const MAX_CHUNKS = 65_536;
 export const MAX_IMAGE_PIXELS = 24_000_000;
 export const MAX_IMAGE_BYTES = 64 * 1024 * 1024;
 const MAX_META_BYTES = 1024;
 const MAX_PHASE_SEAL_BYTES = 1024;
 const MAX_CUE_BYTES = 512 * 1024;
+const INFLATE_CHUNK_BYTES = 16 * 1024;
 
 let crcCache: Uint32Array | null = null;
 
@@ -130,44 +132,13 @@ export function readMeta(png: Uint8Array): string | null {
   return inspectPng(png)?.meta ?? null;
 }
 
-function adler32(b: Uint8Array): number {
-  let a = 1;
-  let c = 0;
-  for (let i = 0; i < b.length; i++) {
-    a = (a + b[i]!) % 65521;
-    c = (c + a) % 65521;
-  }
-  return (((c << 16) | a) >>> 0) as number;
-}
-
-function stored(data: Bytes): Bytes {
-  const parts: Uint8Array[] = [Uint8Array.from([0x78, 0x01])];
-  for (let at = 0; at < data.length; at += 65535) {
-    const len = Math.min(65535, data.length - at);
-    const head = new Uint8Array(5);
-    head[0] = at + len >= data.length ? 1 : 0;
-    head[1] = len & 0xff;
-    head[2] = (len >>> 8) & 0xff;
-    head[3] = ~len & 0xff;
-    head[4] = (~len >>> 8) & 0xff;
-    parts.push(head, data.subarray(at, at + len));
-  }
-  const sum = adler32(data);
-  parts.push(
-    Uint8Array.from([(sum >>> 24) & 0xff, (sum >>> 16) & 0xff, (sum >>> 8) & 0xff, sum & 0xff]),
-  );
-  return assemble(parts);
-}
-
 export async function zlib(data: Bytes): Promise<Bytes> {
-  const Ctor = (globalThis as { CompressionStream?: typeof CompressionStream }).CompressionStream;
-  if (!Ctor) return stored(data);
   const stream = new ReadableStream<Bytes>({
     start(controller) {
       controller.enqueue(data);
       controller.close();
     },
-  }).pipeThrough(new Ctor("deflate"));
+  }).pipeThrough(new CompressionStream("deflate"));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
@@ -275,19 +246,15 @@ export async function rgb16Png(
     chunk("tEXt", textPayload(meta)),
     ...(id && validId(id) ? [chunk("tEXt", textPayload(id, ID_KEY))] : []),
   ];
-  if (typeof CompressionStream === "undefined") {
-    pieces.push(chunk("IDAT", stored(new Uint8Array(await new Response(rows).arrayBuffer()))));
-  } else {
-    const reader = rows.pipeThrough(new CompressionStream("deflate")).getReader();
-    try {
-      for (;;) {
-        const next = await reader.read();
-        if (next.done) break;
-        pieces.push(chunk("IDAT", next.value));
-      }
-    } finally {
-      reader.releaseLock();
+  const reader = rows.pipeThrough(new CompressionStream("deflate")).getReader();
+  try {
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      pieces.push(chunk("IDAT", next.value));
     }
+  } finally {
+    reader.releaseLock();
   }
   if (phaseText) pieces.push(chunk("tEXt", textPayload(phaseText(), PHASE_SEAL_KEY)));
   pieces.push(chunk("IEND", new Uint8Array(0)));
@@ -301,6 +268,7 @@ export interface PngInfo {
   colorType: number;
   interlace: number;
   plte: Uint8Array | null;
+  transparency: boolean;
   meta: string | null;
   phaseCrc: string | null;
   id: string | null;
@@ -314,41 +282,51 @@ export const validSize = (width: number, height: number): boolean =>
 const validCrc = (bytes: Uint8Array, view: DataView, at: number, len: number): boolean =>
   view.getUint32(at + 8 + len) === crc32(bytes, at + 4, at + 8 + len);
 
+function validDepth(color: number, depth: number): boolean {
+  if (color === 0) return depth === 1 || depth === 2 || depth === 4 || depth === 8 || depth === 16;
+  if (color === 3) return depth === 1 || depth === 2 || depth === 4 || depth === 8;
+  return (color === 2 || color === 4 || color === 6) && (depth === 8 || depth === 16);
+}
+
 export function inspectPng(bytes: Uint8Array): PngInfo | null {
   if (!isPng(bytes) || bytes.length > MAX_IMAGE_BYTES) return null;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let at = 8;
   let info: PngInfo | null = null;
-  let first = true;
-  let ended = false;
   let idatEnded = false;
   let hasMeta = false;
   let hasCues = false;
   let hasId = false;
-  while (at + 12 <= bytes.length) {
+  for (let count = 0; count < MAX_CHUNKS && at + 12 <= bytes.length; count++) {
     const len = view.getUint32(at);
     if (at + 12 + len > bytes.length) return null;
     const type = ascii(bytes.subarray(at + 4, at + 8));
+    if (!/^[A-Za-z]{4}$/.test(type) || (!info && (type !== "IHDR" || len !== 13))) return null;
+    const metaChunk = type === "tEXt" && len >= KEY.length &&
+      KEY.every((byte, i) => bytes[at + 8 + i] === byte);
     const phaseSealChunk = type === "tEXt" && len >= PHASE_SEAL_KEY.length &&
       PHASE_SEAL_KEY.every((byte, i) => bytes[at + 8 + i] === byte);
     const idChunk = type === "tEXt" && len >= ID_KEY.length &&
       ID_KEY.every((byte, i) => bytes[at + 8 + i] === byte);
     const crcOk = validCrc(bytes, view, at, len);
-    if (!crcOk && type !== "spHC" && !phaseSealChunk && !idChunk) return null;
-    if (first && (type !== "IHDR" || len !== 13)) return null;
+    if (!crcOk && type !== "spHC" && !metaChunk && !phaseSealChunk && !idChunk) return null;
     if (type === "IHDR") {
-      if (info || !first || len !== 13) return null;
+      if (info) return null;
       const width = view.getUint32(at + 8);
       const height = view.getUint32(at + 12);
       if (!validSize(width, height)) return null;
+      const bitDepth = bytes[at + 16]!;
+      const colorType = bytes[at + 17]!;
+      if (!validDepth(colorType, bitDepth)) return null;
       if (bytes[at + 18] !== 0 || bytes[at + 19] !== 0 || bytes[at + 20]! > 1) return null;
       info = {
         width,
         height,
-        bitDepth: bytes[at + 16]!,
-        colorType: bytes[at + 17]!,
+        bitDepth,
+        colorType,
         interlace: bytes[at + 20]!,
         plte: null,
+        transparency: false,
         meta: null,
         phaseCrc: null,
         id: null,
@@ -356,18 +334,26 @@ export function inspectPng(bytes: Uint8Array): PngInfo | null {
         idat: [],
       };
     } else if (type === "PLTE" && info) {
-      if (info.plte || info.idat.length || len < 3 || len > 768 || len % 3 !== 0) return null;
+      if (info.plte || info.idat.length || info.transparency || len < 3 || len > 768 || len % 3 !== 0) return null;
+      if (info.colorType === 0 || info.colorType === 4) return null;
+      if (info.colorType === 3 && len / 3 > 1 << info.bitDepth) return null;
       info.plte = bytes.subarray(at + 8, at + 8 + len);
     } else if (type === "IDAT" && info) {
-      if (idatEnded || info.idat.length >= MAX_SIDE) return null;
+      if (idatEnded || (info.colorType === 3 && !info.plte)) return null;
       info.idat.push(bytes.subarray(at + 8, at + 8 + len));
     } else if (type === "IEND") {
-      if (!info || len !== 0 || info.idat.length === 0) return null;
-      ended = true;
-      break;
+      return info && len === 0 && info.idat.length ? info : null;
     } else if (info) {
-      if (type === "tEXt" && len >= KEY.length && KEY.every((byte, i) => bytes[at + 8 + i] === byte)) {
-        const text = len <= KEY.length + MAX_META_BYTES ? ascii(bytes.subarray(at + 8 + KEY.length, at + 8 + len)) : null;
+      if (type.charCodeAt(0) < 97) return null;
+      if (type === "tRNS") {
+        if (info.transparency || info.idat.length || len === 0) return null;
+        const { colorType, plte } = info;
+        if (colorType === 3 ? !plte || len > plte.length / 3 :
+          len !== (colorType === 0 ? 2 : colorType === 2 ? 6 : 0)) return null;
+        info.transparency = true;
+      } else if (metaChunk) {
+        const text = crcOk && len <= KEY.length + MAX_META_BYTES
+          ? ascii(bytes.subarray(at + 8 + KEY.length, at + 8 + len)) : null;
         if (!hasMeta) info.meta = text;
         else if (text !== info.meta) info.meta = null;
         hasMeta = true;
@@ -389,13 +375,13 @@ export function inspectPng(bytes: Uint8Array): PngInfo | null {
       if (info.idat.length) idatEnded = true;
     }
     at += 12 + len;
-    first = false;
   }
-  return ended ? info : null;
+  return null;
 }
 
 export async function inflate(idat: Uint8Array[], expected: number): Promise<Bytes | null> {
   if (typeof DecompressionStream === "undefined") return null;
+  const inputChunk = Math.min(INFLATE_CHUNK_BYTES, Math.max(1024, expected));
   let index = 0;
   let offset = 0;
   const stream = new ReadableStream({
@@ -409,13 +395,13 @@ export async function inflate(idat: Uint8Array[], expected: number): Promise<Byt
         controller.close();
         return;
       }
-      const end = Math.min(bytes.length, offset + 64 * 1024);
+      const end = Math.min(bytes.length, offset + inputChunk);
       controller.enqueue(bytes.subarray(offset, end));
       offset = end;
     },
   });
   const reader = stream.pipeThrough(new DecompressionStream("deflate")).getReader();
-  const raw = new Uint8Array(expected);
+  let raw: Bytes | null = null;
   let size = 0;
   try {
     for (;;) {
@@ -425,15 +411,17 @@ export async function inflate(idat: Uint8Array[], expected: number): Promise<Byt
         await reader.cancel();
         return null;
       }
+      raw ??= new Uint8Array(expected);
       raw.set(value, size);
       size += value.length;
     }
   } catch {
+    await reader.cancel().catch(() => {});
     return null;
   } finally {
     reader.releaseLock();
   }
-  return size === expected ? raw : null;
+  return size === expected ? raw ?? new Uint8Array(0) : null;
 }
 
 function unfilter(raw: Bytes, width: number, height: number, bpp: number): Bytes | null {
@@ -485,7 +473,7 @@ export async function readRgbaPng(input: Uint8Array | PngInfo): Promise<Uint8Cla
 }
 
 export async function readRgb16(info: PngInfo): Promise<Bytes | null> {
-  if (info.colorType !== 2 || info.bitDepth !== 16 || info.interlace !== 0) return null;
+  if (info.colorType !== 2 || info.bitDepth !== 16 || info.interlace !== 0 || info.transparency) return null;
   const { width, height } = info;
   const raw = await inflate(info.idat, (width * 6 + 1) * height);
   return raw && unfilter(raw, width, height, 6);
@@ -499,12 +487,10 @@ interface IndexedRamp {
 
 export async function readIndexedRamp(input: Uint8Array | PngInfo): Promise<IndexedRamp | null> {
   const info = input instanceof Uint8Array ? inspectPng(input) : input;
-  if (!info || info.colorType !== 3 || info.interlace !== 0) return null;
-  if (![1, 2, 4, 8].includes(info.bitDepth)) return null;
+  if (!info || info.colorType !== 3 || info.interlace !== 0 || info.transparency) return null;
   const plte = info.plte;
-  if (!plte || plte.length % 3 !== 0) return null;
+  if (!plte) return null;
   const count = plte.length / 3;
-  if (count > 1 << info.bitDepth) return null;
   const steps = count - 1;
   if (steps < 1) return null;
   for (let q = 0; q < count; q++) {
