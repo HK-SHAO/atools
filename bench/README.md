@@ -12,12 +12,16 @@ On Linux, add `--with-deps` to the Playwright install command if browser system 
 
 | Check | Coverage |
 | --- | --- |
-| `quality` | Reference PCM versus reconstructed sound across five FFT windows, the bundled demo, quiet inputs, and odd or single-sample clips. Exercises actual PNG export and reopen. |
+| `quality` | Original PNG round trips across five FFT windows, clean and impaired magnitude data, and partial phase. Includes the bundled audio, AMR speech, sparse impulses, cutoff chirps, quiet signals, and odd or single-sample clips. |
 | `kernel` | Resample, encode, and restore timings for tones and broadband audio across sample rates. Reports median latency and checks that repeated runs release jobs and leave Wasm memory at its warmed size. |
 | `perf` | Bounded tap tables versus direct resampling, including coprime rates that would otherwise recompute weights |
 | `test:browser` | Conversion and downloads on Chromium, Firefox, and WebKit. Covers rapid file replacement, cancellation, settings drafts, keyboard and pointer seeking, touch scrolling, playback cleanup, and offline reload at root and subpath. |
 
-The PNG phase-preserving check uses SNR without shifting the output. Compact mode is evaluated with spectral and envelope metrics because magnitude alone does not determine the original waveform. Run `node bench/quality.ts --json=/tmp/spectrum-quality.json` to save measurements for comparison.
+PNG checks compare PCM at the original sample positions. Magnitude-only cases use spectral convergence, log-spectral distance, Bark-band distance, and envelope agreement because magnitude does not uniquely identify the waveform. The measured waveform and envelope lags are reported in milliseconds, with positive values indicating delayed output. Impulse cases also report the worst peak displacement and the fraction of energy outside each impulse's ±5 ms window, in dB. Bark-band distance is a perceptual proxy.
+
+The Compact cue pairs export and reopen actual 2-bit and 8-bit PNGs with the same magnitudes. They compare zero-lag SNR and report the extra PNG bytes from storing the cues.
+
+Run `node bench/quality.ts --json=/tmp/spectrum-quality.json` to save measurements. The synthesis column reports one elapsed-time observation per case. Use `pnpm kernel` for warmed median timings and allocation budgets.
 
 Kernel timings depend on the host. Run the timing checks on an otherwise idle machine. To run one browser project, pass `--project firefox`, `--project chromium-touch`, or another configured name to `pnpm test:browser`.
 

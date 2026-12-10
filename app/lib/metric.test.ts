@@ -81,15 +81,23 @@ describe("perceptual metrics", () => {
 
   test("envelope correlation survives a global gain change", () => {
     const x = voice(1);
-    const y = Float32Array.from(x, v => v * 0.25) as Samples;
+    const y = Float32Array.from(x, v => v * 1e-12);
     expect(envelopeCorr(x, y, SR)).toBeGreaterThan(0.99);
+    expect(envelopeCorr(y, y, SR)).toBeGreaterThan(0.99);
+    expect(align(y, y, 512).corr).toBeCloseTo(1, 12);
+  });
+
+  test("envelope windows stay within the supported plans for unusual sample rates", () => {
+    const pcm = voice(0.5);
+    expect(envelopeCorr(pcm, pcm, 2000)).toBeCloseTo(1, 12);
+    expect(envelopeCorr(pcm, pcm, 96000, 100)).toBeCloseTo(1, 10);
   });
 
   test("envelope correlation outlives waveform correlation", async () => {
     const sr = 8000;
     const x = voice(3, sr);
     const spec = await encode(x, sr, { ...VOICE, bits: 8, fineness: 2 });
-    const y = await synthesise(spec);
+    const y = await synthesise({ ...spec, phaseCues: undefined });
     expect(align(x, y, 2048).corr).toBeLessThan(0.7);
     expect(envelopeCorr(x, y, sr)).toBeGreaterThan(0.9);
   });
@@ -137,8 +145,18 @@ describe("lag search", () => {
     const x = voice(0.5);
     for (const by of [-480, -97, -33, 0, 33, 97, 480]) {
       const y = shifted(x, by);
-      expect(align(x, y, 512).corr).toBeGreaterThan(0.999999);
+      const result = align(x, y, 512);
+      expect(result.corr).toBeGreaterThan(0.999999);
+      expect(result.lag).toBe(-by || 0);
     }
+  });
+
+  test("ties prefer zero lag and short inverted samples retain their correlation", () => {
+    const silence = new Float32Array(8000);
+    expect(align(silence, silence, 128).lag).toBe(0);
+    const x = new Float32Array([0.25]);
+    const y = new Float32Array([-0.25]);
+    expect(align(x, y, 12)).toMatchObject({ corr: -1, lag: 0 });
   });
 
   test("finds either edge of the lag window across FFT blocks", () => {
@@ -146,7 +164,7 @@ describe("lag search", () => {
     const x = Float32Array.from({ length: 83_015 }, () => random());
     for (const by of [-2048, 2048]) {
       const result = align(x, shifted(x, by), 2048);
-      expect(result.corr).toBe(1);
+      expect(result.corr).toBeCloseTo(1, 14);
       expect(result.snr).toBeGreaterThan(300);
     }
   });

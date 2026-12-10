@@ -8,6 +8,9 @@ let stub_sync : Int32 = 0b1010
 let stub_magic : Int32 = 0b1011
 
 ///|
+let stub_inset_magic : Int32 = 0b1101
+
+///|
 let stub_dark : Int32 = 20
 
 ///|
@@ -29,7 +32,7 @@ let stub_sr : FixedArray[Int32] = [
 ]
 
 ///|
-let stub_wins : FixedArray[Int32] = [256, 512, 1024, 2048]
+let stub_wins : FixedArray[Int32] = [256, 512, 1024, 2048, 4096]
 
 ///|
 let stub_width_bits : FixedArray[Int32] = [8, 12, 16, 0]
@@ -122,21 +125,22 @@ fn stub_encode(
   w : Int32,
   sr : Int32,
   win : Int32,
-  exact : Int32,
+  flag : Int32,
+  inset : Bool,
 ) -> Int32 {
   let si = stub_index(stub_sr, sr)
   let wi = stub_index(stub_wins, win)
-  if si < 0 || wi < 0 || w < 2 || w > 0xffff {
+  if si < 0 || wi < 0 || (!inset && wi > 3) || w < 1 || w > 0xffff {
     return 0
   }
   let mut at = 0
   at = stub_push(bits, at, stub_sync, 4)
-  at = stub_push(bits, at, stub_magic, 4)
+  at = stub_push(bits, at, if inset { stub_inset_magic } else { stub_magic }, 4)
   at = stub_push(bits, at, stub_width_index(w), 2)
   at = stub_push(bits, at, w, stub_width_bits.unsafe_get(stub_width_index(w)))
   at = stub_push(bits, at, si, 4)
   at = stub_push(bits, at, wi, 2)
-  at = stub_push(bits, at, exact, 1)
+  at = stub_push(bits, at, if inset { wi >> 2 } else { flag }, 1)
   at = stub_push(bits, at, stub_crc8(bits, 4, at - 4), 8)
   at
 }
@@ -237,7 +241,7 @@ pub fn stub_paint(
     return 0
   }
   let bits = FixedArray::make(stub_bits_cap, 0)
-  let n = stub_encode(bits, w, sr, win, exact)
+  let n = stub_encode(bits, w, sr, win, exact, false)
   if n == 0 || w < stub_span(w) + 2 || job_bytes_of(h) < stub_paint_bytes(w) {
     return 0
   }
@@ -267,13 +271,54 @@ pub fn stub_luma(
     return 0
   }
   let bits = FixedArray::make(stub_bits_cap, 0)
-  let n = stub_encode(bits, w, sr, win, exact)
+  let n = stub_encode(bits, w, sr, win, exact, false)
   if n == 0 || w < stub_span(w) + 2 || job_bytes_of(h) < stub_luma_bytes(w) {
     return 0
   }
   let dst = job_b(h)
   for x = 0; x < w; x = x + 1 {
     dst.unsafe_set(x, stub_lum_at(bits, x, w).to_byte())
+  }
+  1
+}
+
+///|
+#export_name("dsp_stub_inset_luma")
+pub fn stub_inset_luma(
+  h : Int32,
+  width : Int32,
+  frames : Int32,
+  sr : Int32,
+  win : Int32,
+) -> Int32 {
+  if job_seg(h) < 0 || width < stub_min_decode || job_bytes_of(h) < width {
+    return 0
+  }
+  let bits = FixedArray::make(stub_bits_cap, 0)
+  let count = stub_encode(bits, frames, sr, win, 0, true)
+  if count == 0 {
+    return 0
+  }
+  let inset = (width / 16).max(16)
+  let step = ((width - 2 * inset - 12) / (2 * count)).min(8)
+  if step < 1 {
+    return 0
+  }
+  let span = count * step
+  let right = width - inset - span
+  let dst = job_b(h)
+  for x = 0; x < width; x = x + 1 {
+    dst.unsafe_set(x, stub_dark.to_byte())
+  }
+  for bit = 0; bit < count; bit = bit + 1 {
+    if bits.unsafe_get(bit) == 1 {
+      let left_cell = inset + bit * step
+      let right_cell = right + bit * step
+      for dx = 0; dx < step; dx = dx + 1 {
+        dst.unsafe_set(left_cell + dx, stub_light.to_byte())
+        dst.unsafe_set(right_cell + dx, stub_light.to_byte())
+      }
+    }
   }
   1
 }
@@ -356,6 +401,7 @@ pub fn stub_decode(h : Int32, n : Int32) -> Int32 {
       let mut nb = 0
       let mut total = -1
       let mut wbits = 0
+      let mut inset = false
       let mut bad = false
       let mut jj = r + 4
       while jj < nr {
@@ -381,7 +427,8 @@ pub fn stub_decode(h : Int32, n : Int32) -> Int32 {
             wbits = stub_width_bits.unsafe_get(
               bits.unsafe_get(4) * 2 + bits.unsafe_get(5),
             )
-            if magic != stub_magic || wbits == 0 {
+            inset = magic == stub_inset_magic
+            if (!inset && magic != stub_magic) || wbits == 0 {
               bad = true
               break
             }
@@ -402,10 +449,12 @@ pub fn stub_decode(h : Int32, n : Int32) -> Int32 {
         if crc == stub_get(bits, 13 + wbits, 8) {
           let width = stub_get(bits, 6, wbits)
           let si = stub_get(bits, 6 + wbits, 4)
-          let wi = stub_get(bits, 10 + wbits, 2)
-          if si < stub_sr.length() && width >= 2 {
-            let ex = stub_get(bits, 12 + wbits, 1)
-            return width | (si << 16) | (wi << 20) | (ex << 22)
+          let low = stub_get(bits, 10 + wbits, 2)
+          let flag = stub_get(bits, 12 + wbits, 1)
+          let wi = if inset { (flag << 2) | low } else { low }
+          if si < stub_sr.length() && width >= 1 && wi < stub_wins.length() {
+            let flags = if inset { 1 << 24 } else { flag << 23 }
+            return width | (si << 16) | (wi << 20) | flags
           }
         }
       }

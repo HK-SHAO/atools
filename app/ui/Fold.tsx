@@ -27,7 +27,7 @@ export function Fold({ label, className, children, onOpen, onClose, detailsRef }
         {label}
         <svg className="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
       </summary>
-      <div className="fold-body" inert={!open} aria-hidden={!open || undefined}>{children}</div>
+      <div className="fold-body" inert={!open}>{children}</div>
     </details>
   );
 }

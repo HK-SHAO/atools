@@ -16,7 +16,8 @@ interface WorkerGlobal {
 const worker = self as unknown as WorkerGlobal;
 
 const specBuffers = (spec: Spectrum): ArrayBuffer[] =>
-  [spec.levels, spec.phaseCos, spec.phaseSin, spec.phaseW, spec.precision?.low, spec.precision?.angle]
+  [spec.levels, spec.phaseCos, spec.phaseSin, spec.phaseW, spec.phaseCues,
+    spec.precision?.low, spec.precision?.angle, spec.precision?.valid]
     .map(view => view?.buffer)
     .filter((buffer): buffer is ArrayBuffer => buffer instanceof ArrayBuffer);
 

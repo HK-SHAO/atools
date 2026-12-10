@@ -15,7 +15,7 @@ const spokenTime = new Intl.NumberFormat(LANG, {
 export function clock(seconds: number, duration = seconds): string {
   const safe = Math.max(0, seconds);
   if (duration < 10) return shortTime.format(safe);
-  const m = Math.floor(safe / 60);
+  const m = String(Math.floor(safe / 60)).padStart(String(Math.floor(duration / 60)).length, "0");
   const s = Math.floor(safe % 60);
   return `${m}:${String(s).padStart(2, "0")}`;
 }
@@ -61,15 +61,15 @@ export function usePlayback(
   const timeRef = useRef<HTMLSpanElement>(null);
 
   const paint = useCallback((seconds: number) => {
-    const percentage = duration > 0 ? Math.min(100, Math.max(0, seconds / duration * 100)) : 0;
+    const progress = duration > 0 ? Math.min(1, Math.max(0, seconds / duration)) : 0;
     const text = clock(Math.min(seconds, duration), duration);
     const head = headRef.current;
-    if (head) head.style.transform = `translateX(${percentage}%)`;
+    head?.style.setProperty("--position", String(progress));
     const time = timeRef.current;
     if (time && time.textContent !== text) time.textContent = text;
     const timeline = timelineRef.current;
     if (!timeline) return;
-    const step = Math.round(percentage);
+    const step = Math.round(progress * 100);
     const value = String(step);
     if (timeline.value !== value) timeline.value = value;
     const spoken = duration < 60 ? spokenTime.format(step * duration / 100) : text;
@@ -151,12 +151,12 @@ export function usePlayback(
   const play = useCallback((session: Session, clip: AudioBuffer) => {
     const node = session.context.createBufferSource();
     const from = Math.min(position.current, (clip.length - 1) / meta.sr);
-    const bufferTime = clip.sampleRate / meta.sr;
+    const rate = meta.sr / clip.sampleRate;
     try {
       node.buffer = clip;
-      node.playbackRate.value = 1 / bufferTime;
+      node.playbackRate.value = rate;
       node.connect(session.context.destination);
-      node.start(0, from * bufferTime);
+      node.start(0, from * rate);
     } catch (error) {
       node.disconnect();
       throw error;
@@ -172,6 +172,7 @@ export function usePlayback(
       if (!preview.current) paint(duration);
     };
     const track = () => {
+      if (active.current !== session || session.node !== node) return;
       if (!preview.current) paint(elapsed());
       session.frame = requestAnimationFrame(track);
     };

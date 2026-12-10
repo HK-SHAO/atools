@@ -1,13 +1,16 @@
 import { imageDimensionsFromData } from "image-dimensions";
 import type { Pixels } from "./arrays.ts";
+import { readCues, writeCues } from "./compact-cues.ts";
 import { sniff, type ReadMode } from "./container.ts";
 import { kernelReady } from "./dsp.ts";
+import { exportId } from "./export-id.ts";
+import { makeExportSignature, MIN_SIGNATURE_WIDTH, SIGNATURE_INK, signatureDividerRows, signatureRows, signatureTicketOffset } from "./export-signature.ts";
 import { t } from "./i18n.ts";
 import { FROM_LUMA, RAMP, luma } from "./palette.ts";
-import { MAX_IMAGE_BYTES, indexedPng, inspectPng, pngDimensions, readIndexedRamp, readRgb16, readRgbaPng, rgb16Png, validSize, type PngInfo } from "./png.ts";
+import { MAX_IMAGE_BYTES, indexedPng, inspectPng, phaseSeal, pngDimensions, readIndexedRamp, readRgb16, readRgbaPng, rgb16Png, validSize, type PngInfo } from "./png.ts";
 import { BANDS, DEFAULT_SR, MAX_PIXELS, MAX_SAMPLES, fitImageFrames, maxFramesFor, paramsForImage, type Meta, type Spectrum } from "./spectrum.ts";
 import { hopOfWin, stepsOf } from "./params.ts";
-import { decodeStub, stubFits, stubLuma, stubRows, type StubInfo } from "./stub.ts";
+import { decodeStub, stubFits, stubInsetLuma, stubLuma, stubRows, stubSupportsRate, type StubInfo } from "./stub.ts";
 
 const FORMAT_VERSION = 4;
 const PRECISION_VERSION = 5;
@@ -90,25 +93,45 @@ export function textToMeta(text: string): Meta | null {
   }
 }
 
-export function metaFromName(name: string): Meta | null {
+function filenameParameters(name: string): { meta: Meta; recordedBins: boolean; signed: boolean } | null {
   const m =
-    /_SR(\d+)_N(\d+)_H(\d+)_F(\d+)_L(\d+)_B(\d+)(?:_P16_R(-?\d+))?\.(?:png|jpe?g|jpe|webp)$/i.exec(
+    /_SR(\d+)_N(\d+)_H(\d+)_F(\d+)_L(\d+)_B(\d+)(?:_P16_R(-?\d+)|_K(\d+)_R(-?\d+))?(_M2)?\.(?:png|jpe?g|jpe|webp)$/i.exec(
       name,
     );
   if (!m) return null;
   const [sr, win, hop, frames, samples, bits] = [1, 2, 3, 4, 5, 6].map(i => Number(m[i]));
-  return sanitize({
+  const exact = bits === 0;
+  if (exact && m[8] !== undefined) return null;
+  const meta = sanitize({
     sr: sr!,
     win: win!,
     hop: Math.min(win!, hop!),
     frames: frames!,
-    bins: win! / 2 + 1,
+    bins: m[8] === undefined ? win! / 2 + 1 : Number(m[8]),
     samples: samples!,
     bits: bits!,
-    ref: m[7] === undefined ? 0 : Number(m[7]) / 10,
-    exact: bits === 0,
+    ref: Number(m[7] ?? m[9] ?? 0) / 10,
+    exact,
     ...(m[7] === undefined ? {} : { precision: true }),
   });
+  return meta && { meta, recordedBins: exact || m[8] !== undefined, signed: m[10] !== undefined };
+}
+
+export const metaFromName = (name: string): Meta | null => filenameParameters(name)?.meta ?? null;
+
+export function imageLayout(frames: number): { width: number; repeat: number; rows: number } {
+  const repeat = Math.ceil(MIN_SIGNATURE_WIDTH / frames);
+  const width = frames * repeat;
+  return { width, repeat, rows: signatureRows(width) };
+}
+
+function nativeRepeat(width: number, height: number, frames: number, rows: number): number {
+  const layout = imageLayout(frames);
+  const ticket = stubRows();
+  const branded = rows + layout.rows;
+  const cropped = height === rows || height === rows + ticket;
+  if (width === layout.width && (cropped || height === branded || height === branded + ticket)) return layout.repeat;
+  return width === frames && cropped ? 1 : 0;
 }
 
 const FOREIGN_FRAMES = 6000;
@@ -192,7 +215,27 @@ const cellLo = (i: number, scale: number, n: number): number =>
 const cellHi = (i: number, scale: number, n: number, lo: number): number =>
   Math.min(n, Math.max(lo + 1, Math.ceil((i + 1) * scale)));
 
+function checkResampleWork(width: number, rows: number, frames: number, bins: number): void {
+  const combinedArea = Math.max(width, frames) * Math.max(rows, bins);
+  if (combinedArea > 2 * MAX_PIXELS) throw new Error(t("errImageGeometry"));
+}
+
+function samplingAxis(source: number, target: number): { starts: Float64Array; span: number } {
+  const scale = source / target;
+  return {
+    starts: Float64Array.from({ length: target }, (_, i) =>
+      scale >= 1 ? i * scale : Math.min(source - 1, Math.max(0, (i + 0.5) * scale - 0.5))),
+    span: Math.max(1, scale),
+  };
+}
+
 const channel = (v: number): number => Math.max(0, Math.min(255, Math.round(v)));
+
+const onRamp = (r: number, g: number, b: number): boolean =>
+  r === RAMP[g * 3] && b === RAMP[g * 3 + 2];
+
+const pixelLevel = (r: number, g: number, b: number): number =>
+  onRamp(r, g, b) ? g : FROM_LUMA[luma(r, g, b)]!;
 
 export function sampleLevels(
   data: Pixels,
@@ -202,6 +245,7 @@ export function sampleLevels(
   frames: number,
   bins: number,
 ): Uint8Array {
+  checkResampleWork(width, rowCount, frames, bins);
   const out = new Uint8Array(frames * bins);
   const sx = width / frames;
   const sy = rowCount / bins;
@@ -209,33 +253,31 @@ export function sampleLevels(
     for (let f = 0; f < frames; f++) {
       for (let b = 0; b < bins; b++) {
         const p = ((rowTop + bins - b - 1) * width + f) * 4;
-        const r = data[p]!;
-        const g = data[p + 1]!;
-        const blue = data[p + 2]!;
-        out[f * bins + b] = r === RAMP[g * 3] && blue === RAMP[g * 3 + 2]
-          ? g
-          : FROM_LUMA[luma(r, g, blue)]!;
+        out[f * bins + b] = pixelLevel(data[p]!, data[p + 1]!, data[p + 2]!);
       }
     }
     return out;
   }
+  const h = samplingAxis(width, frames);
+  const v = samplingAxis(rowCount, bins);
+  const area = h.span * v.span;
   for (let f = 0; f < frames; f++) {
-    const x0 = cellLo(f, sx, width);
-    const x1 = cellHi(f, sx, width, x0);
+    const left = h.starts[f]!;
+    const right = Math.min(width, left + h.span);
     for (let b = 0; b < bins; b++) {
-      const y0 = cellLo(b, sy, rowCount);
-      const y1 = cellHi(b, sy, rowCount, y0);
+      const bottom = v.starts[b]!;
+      const top = Math.min(rowCount, bottom + v.span);
       let sum = 0;
-      let n = 0;
-      for (let y = y0; y < y1; y++) {
+      for (let y = Math.floor(bottom); y < top; y++) {
+        const wy = Math.min(y + 1, top) - Math.max(y, bottom);
         const imgRow = rowTop + rowCount - 1 - y;
-        for (let x = x0; x < x1; x++) {
+        for (let x = Math.floor(left); x < right; x++) {
+          const wx = Math.min(x + 1, right) - Math.max(x, left);
           const p = (imgRow * width + x) * 4;
-          sum += luma(data[p]!, data[p + 1]!, data[p + 2]!);
-          n++;
+          sum += luma(data[p]!, data[p + 1]!, data[p + 2]!) * wx * wy;
         }
       }
-      out[f * bins + b] = FROM_LUMA[Math.round(sum / Math.max(1, n)) & 255]!;
+      out[f * bins + b] = FROM_LUMA[channel(sum / area)]!;
     }
   }
   return out;
@@ -249,54 +291,50 @@ export function samplePhase(
   frames: number,
   bins: number,
 ): { cos: Uint8Array; sin: Uint8Array; w: Uint8Array; reliability: number } {
+  checkResampleWork(width, rowCount, frames, bins);
   const cos = new Uint8Array(frames * bins);
   const sin = new Uint8Array(frames * bins);
   const w = new Uint8Array(frames * bins);
-  const sx = width / frames;
-  const sy = rowCount / bins;
-  let sumLen = 0;
-  let cells = 0;
+  const h = samplingAxis(width, frames);
+  const v = samplingAxis(rowCount, bins);
+  const scale = Math.min(1, width / frames, rowCount / bins) / (h.span * v.span);
+  let confidence = 0;
   for (let f = 0; f < frames; f++) {
-    const x0 = cellLo(f, sx, width);
-    const x1 = cellHi(f, sx, width, x0);
+    const left = h.starts[f]!;
+    const right = Math.min(width, left + h.span);
     for (let b = 0; b < bins; b++) {
-      const y0 = cellLo(b, sy, rowCount);
-      const y1 = cellHi(b, sy, rowCount, y0);
+      const bottom = v.starts[b]!;
+      const top = Math.min(rowCount, bottom + v.span);
       let sc = 0;
       let ss = 0;
-      let n = 0;
-      for (let y = y0; y < y1; y++) {
+      for (let y = Math.floor(bottom); y < top; y++) {
+        const wy = Math.min(y + 1, top) - Math.max(y, bottom);
         const imgRow = rowTop + rowCount - 1 - y;
-        for (let x = x0; x < x1; x++) {
+        for (let x = Math.floor(left); x < right; x++) {
+          const wx = Math.min(x + 1, right) - Math.max(x, left);
           const p = (imgRow * width + x) * 4;
-          sc += data[p]! - 127.5;
-          ss += data[p + 1]! - 127.5;
-          n++;
+          const r = data[p]! - 127.5;
+          const g = data[p + 1]! - 127.5;
+          const radius = Math.sqrt(r * r + g * g);
+          const ring = Math.max(0, 1 - Math.abs(radius - 127.5) / 60);
+          const chroma = Math.max(0, 1 - data[p + 2]! / 96);
+          if (ring === 0 || chroma === 0) continue;
+          const gain = wx * wy * ring * chroma / radius;
+          sc += r * gain;
+          ss += g * gain;
         }
       }
-      const cr = sc / n;
-      const cs = ss / n;
-      const h = Math.sqrt(cr * cr + cs * cs);
-      sumLen += h;
-      cells++;
-      w[f * bins + b] = Math.min(255, Math.round((h / 127.5) * 255));
-      const k = n === 1 ? 1 : h > 1e-6 ? 127.5 / h : 0;
-      cos[f * bins + b] = channel(cr * k + 127.5);
-      sin[f * bins + b] = channel(cs * k + 127.5);
+      const len = Math.sqrt(sc * sc + ss * ss);
+      const i = f * bins + b;
+      const trust = Math.min(1, len * scale);
+      confidence += trust;
+      w[i] = channel(trust * 255);
+      const k = len > 1e-6 ? 127.5 / len : 0;
+      cos[i] = channel(sc * k + 127.5);
+      sin[i] = channel(ss * k + 127.5);
     }
   }
-  return { cos, sin, w, reliability: cells > 0 ? sumLen / cells / 127.5 : 0 };
-}
-
-function rescaled(meta: Meta, width: number, rows: number): Meta {
-  const win = winFromBins(Math.min(meta.bins, rows));
-  const bins = Math.max(2, Math.min(meta.bins, rows, win / 2 + 1));
-  const hop = Math.max(
-    1,
-    Math.min(win / 2, Math.round(meta.samples / Math.max(1, width))),
-  );
-  const frames = fitImageFrames(Math.round(meta.samples / hop), bins, hop, meta.exact);
-  return { ...meta, frames, bins, win, hop, samples: Math.min(meta.samples, frames * hop) };
+  return { cos, sin, w, reliability: confidence / Math.max(1, w.length) };
 }
 
 export interface Decoded {
@@ -305,16 +343,14 @@ export interface Decoded {
   guessed: boolean;
 }
 
-export const READ_TUNE = {
-  phaseReliable: 0.5,
-  phaseReliableJpeg: 0.3,
-  phaseAnchor: 0.15,
-};
+const PHASE_TRUST = { intact: 0.975, anchor: 0.06 };
+
+type PixelLuma = (x: number, y: number) => number;
 
 function stubFromRows(
   width: number,
   height: number,
-  at: (x: number, y: number) => number,
+  at: PixelLuma,
 ): StubInfo | null {
   for (let rows = stubRows(); rows >= 2; rows--) {
     if (height <= rows) continue;
@@ -325,41 +361,195 @@ function stubFromRows(
       prof.push(s / rows);
     }
     const info = decodeStub(prof);
-    if (info) return info;
+    if (info && !info.inset) return info;
   }
   return null;
 }
 
-function stubFromPixels(pixels: Pixels, w: number, h: number): StubInfo | null {
-  return stubFromRows(w, h, (x, y) => {
-    const p = (y * w + x) * 4;
-    return 0.299 * pixels[p]! + 0.587 * pixels[p + 1]! + 0.114 * pixels[p + 2]!;
-  });
+function matchesFooter(pixels: Pixels, width: number, height: number, meta: Meta): boolean {
+  if (width < 28 || height < 2) return false;
+  const pattern = stubFits(meta.frames) ? stubLuma(meta.frames, meta.sr, meta.win, meta.exact && !meta.precision) : null;
+  if (!pattern) return false;
+  const step = pattern.length / width;
+  const start = (height - 1) * width * 4;
+  let dark = 0;
+  let light = 0;
+  let darkMatches = 0;
+  let lightMatches = 0;
+  for (let x = 0; x < width; x++) {
+    const from = cellLo(x, step, pattern.length);
+    const to = cellHi(x, step, pattern.length, from) - 1;
+    const expected = pattern[from]!;
+    if (expected !== pattern[to]) continue;
+    const at = start + x * 4;
+    const r = pixels[at]!;
+    const g = pixels[at + 1]!;
+    const b = pixels[at + 2]!;
+    const neutral = Math.max(r, g, b) - Math.min(r, g, b) <= 18;
+    if (expected < 128) {
+      dark++;
+      if (neutral && g < 80) darkMatches++;
+    } else {
+      light++;
+      if (neutral && g > 175) lightMatches++;
+    }
+  }
+  return dark >= 6 && light >= 6 && darkMatches >= dark * 0.8 && lightMatches >= light * 0.8;
+}
+
+function hasSignature(width: number, height: number, start: number, divider: number, at: PixelLuma): boolean {
+  if (start < 1 || start + 3 * divider >= height || width < 16) return false;
+  let tests = 0;
+  let matches = 0;
+  const xStep = Math.max(1, Math.floor(width / 24));
+  for (let x = 0; x < width; x += xStep) {
+    const line = at(x, start);
+    const dark = Math.max(at(x, start + 2 * divider), at(x, start + 3 * divider));
+    tests++;
+    if (dark <= 38 && line <= 150 && line - dark >= 18) matches++;
+  }
+  return matches >= tests * 0.88;
+}
+
+function partialSignatureRepeat(width: number, height: number, meta: Meta, at: PixelLuma): number {
+  const layout = imageLayout(meta.frames);
+  if (width !== layout.width || height >= meta.bins + layout.rows + stubRows()) return 0;
+  return hasSignature(width, height, meta.bins, signatureDividerRows(width), at) ? layout.repeat : 0;
+}
+
+function hasTicketContrast(width: number, row: number, at: PixelLuma): boolean {
+  const step = Math.max(1, Math.min(24, Math.floor(width / 96)));
+  let low = false;
+  let high = false;
+  for (let x = 0; x < width; x += step) {
+    const value = at(x, row);
+    low ||= value <= 72;
+    high ||= value >= 160;
+    if (low && high) return true;
+  }
+  return false;
+}
+
+function nearbyDivider(width: number, height: number, guess: number, divider: number, at: PixelLuma): number | null {
+  for (let offset = 0; offset <= Math.max(2, divider); offset++) {
+    if (hasSignature(width, height, guess - offset, divider, at)) return guess - offset;
+    if (offset && hasSignature(width, height, guess + offset, divider, at)) return guess + offset;
+  }
+  return null;
+}
+
+function protectedTicket(width: number, height: number, at: PixelLuma, meta: Meta | null):
+  { info: StubInfo; start: number; scale: number } | null {
+  if (width < 46) return null;
+  const rows = stubRows();
+  const maxDivider = 2 * signatureDividerRows(MAX_CANVAS_SIDE);
+  const scan = 2 * (signatureRows(MAX_CANVAS_SIDE) + rows);
+  let probes = 0;
+  for (let y = Math.max(1, height - scan); y < height && probes < 12;) {
+    if (!hasTicketContrast(width, y, at)) {
+      y++;
+      continue;
+    }
+    const top = y++;
+    while (y < height && hasTicketContrast(width, y, at)) y++;
+    const band = y - top;
+    if (band > 2 * rows + 2) continue;
+    let separated = false;
+    for (let divider = 1; divider <= maxDivider && !separated; divider++) {
+      separated = nearbyDivider(width, height, top - 4 * divider, divider, at) !== null;
+    }
+    if (!separated) continue;
+    probes++;
+    const center = top + Math.floor(band / 2);
+    const profile = Uint8Array.from({ length: width }, (_, x) => at(x, center));
+    const info = decodeStub(profile);
+    if (!info?.inset || (meta && (info.width !== meta.frames || info.sr !== meta.sr || info.win !== meta.win))) continue;
+    const raster = imageLayout(info.width).width;
+    const sx = width / raster;
+    const scale = Math.abs(band - rows) <= Math.abs(band - rows * sx) + 0.5 ? 1 : sx;
+    const divider = Math.max(1, Math.round(signatureDividerRows(raster) * scale));
+    const start = nearbyDivider(width, height, top - Math.round(signatureTicketOffset(raster) * scale), divider, at);
+    if (start !== null) return { info, start, scale };
+  }
+  return null;
+}
+
+function metadataFromTicket(stub: StubInfo, bins: number, bits: number): Meta {
+  const { sr, win } = stub;
+  const exact = bits === 0;
+  const hop = hopOfWin(win);
+  const frames = fitImageFrames(stub.width, bins, hop, exact);
+  return { sr, win, hop, frames, bins, samples: frames * hop, bits, ref: 0, exact };
+}
+
+function signatureBoundary(
+  width: number,
+  height: number,
+  meta: Meta,
+  rows: number,
+  at: PixelLuma,
+): number | null {
+  const layout = imageLayout(meta.frames);
+  const sx = width / layout.width;
+  const sourceHeight = rows + layout.rows + (stubSupportsRate(meta.sr) ? stubRows() : 0);
+  const sy = height / sourceHeight;
+  const divider = signatureDividerRows(layout.width);
+  const byWidth = Math.round(rows * sx);
+  const byHeight = Math.max(1, Math.round(rows * sy));
+  return nearbyDivider(width, height, byWidth, Math.max(1, Math.round(divider * sx)), at) ??
+    nearbyDivider(width, height, byHeight, Math.max(1, Math.round(divider * sy)), at) ??
+    (Math.abs(height - sourceHeight * sx) <= 2 && byWidth >= 1 && byWidth < height ? byWidth : null);
+}
+
+function imageRows(
+  width: number,
+  height: number,
+  originalWidth: number,
+  originalRows: number | null,
+  footer: boolean,
+): number {
+  const ticket = stubRows();
+  const scale = width / originalWidth;
+  if (originalRows !== null) {
+    if (height === originalRows || height === originalRows + ticket) return originalRows;
+    const plainError = Math.abs(height - originalRows * scale);
+    const footerError = Math.abs(height - (originalRows + ticket) * scale);
+    if (footer || (footerError <= 1.5 && footerError < plainError)) {
+      return Math.max(1, Math.round((height * originalRows) / (originalRows + ticket)));
+    }
+  }
+  return footer ? Math.max(1, height - Math.max(1, Math.round(ticket * scale))) : height;
 }
 
 function fromIndexed(
   idx: NonNullable<Awaited<ReturnType<typeof readIndexedRamp>>>,
   meta: Meta | null,
+  depth: number,
 ): Decoded | null {
   const { width, height } = idx;
-  const intact = meta !== null && width === meta.frames && (
-    height === meta.bins || height === meta.bins + stubRows()
-  );
-  if (meta && !intact) return null;
-  const stub = intact ? null : stubFromRows(width, height, (x, y) => idx.levels[y * width + x]!);
-  const rows = stub ? Math.max(1, height - stubRows()) : height;
-  const decoded = meta ?? (stub ? paramsForImage(stub.width, stub.win / 2 + 1, stub.sr, 8, 0, false) :
+  const at: PixelLuma = (x, y) => idx.levels[y * width + x]!;
+  const repeat = meta ? nativeRepeat(width, height, meta.frames, meta.bins) || partialSignatureRepeat(width, height, meta, at) : 0;
+  if (meta && !repeat) return null;
+  const ticket = repeat ? null : protectedTicket(width, height, at, null);
+  const stub = repeat ? null : ticket?.info ?? stubFromRows(width, height, at);
+  const rows = ticket?.start ?? (stub ? Math.max(1, height - stubRows()) : height);
+  const full = stub ? stub.win / 2 + 1 : 0;
+  const inferred = ticket ? Math.min(full, Math.max(2, Math.round(rows / ticket.scale))) : full;
+  const bits = ticket && (depth === 2 || depth === 4) ? depth : 8;
+  const decoded = meta ?? (stub ? metadataFromTicket(stub, inferred, bits) :
     metaFromGeometry(width, rows, false, 8));
   const { frames, bins } = decoded;
+  const bandRows = repeat ? bins : rows;
+  checkResampleWork(width, bandRows, frames, bins);
   const levels = new Uint8Array(frames * bins);
   const sx = width / frames;
-  const bandRows = intact ? bins : rows;
   const sy = bandRows / bins;
-  if (frames === width && bins === bandRows) {
+  if (repeat || (frames === width && bins === bandRows)) {
+    const step = repeat || 1;
     for (let y = 0; y < bins; y++) {
       const start = y * width;
       let i = bins - 1 - y;
-      for (let x = 0; x < width; x++, i += bins) levels[i] = idx.levels[start + x]!;
+      for (let x = 0; x < width; x += step, i += bins) levels[i] = idx.levels[start + x]!;
     }
   } else {
     for (let f = 0; f < frames; f++) {
@@ -380,7 +570,7 @@ function fromIndexed(
   return {
     spec: { meta: decoded, levels, phaseCos: null, phaseSin: null },
     mode: stub ? "degraded" : "compact",
-    guessed: !meta && !stub,
+    guessed: !meta && (!stub || !!ticket),
   };
 }
 
@@ -407,16 +597,46 @@ async function bitmapPixels(file: Blob) {
   }
 }
 
-async function fromPrecision(info: PngInfo, meta: Meta): Promise<Decoded | null> {
-  const { frames, bins } = meta;
-  if (info.width !== frames || (info.height !== bins && info.height !== bins + stubRows())) return null;
+async function fromPrecision(info: PngInfo, meta: Meta | null): Promise<Decoded | null> {
+  const { width, height, phaseCrc } = info;
+  const inferred = meta === null;
+  const native = meta ? nativeRepeat(width, height, meta.frames, meta.bins) : 0;
+  if (meta ? !native && width !== imageLayout(meta.frames).width : !phaseCrc) return null;
   const pixels = await readRgb16(info);
   if (!pixels) return null;
+  const at: PixelLuma = (x, y) => pixels[(y * width + x) * 6 + 2]!;
+  if (!meta) {
+    const ticket = protectedTicket(width, height, at, null);
+    if (!ticket || ticket.scale !== 1 || imageLayout(ticket.info.width).width !== width ||
+      ticket.start < 2 || ticket.start > ticket.info.win / 2 + 1) return null;
+    meta = sanitize({ ...metadataFromTicket(ticket.info, ticket.start, 0), precision: true });
+    if (!meta || meta.frames !== ticket.info.width) return null;
+  }
+  const { frames, bins } = meta;
+  const repeat = inferred ? imageLayout(frames).repeat : native || partialSignatureRepeat(width, height, meta, at);
+  if (!repeat) return null;
+
+  const stride = frames * 6;
+  if (repeat > 1) {
+    const expandedStride = info.width * 6;
+    for (let y = 0; y < bins; y++) {
+      for (let x = 0, source = y * expandedStride, dest = y * stride; x < frames; x++, source += 6 * repeat, dest += 6) {
+        for (let byte = 0; byte < 6; byte++) pixels[dest + byte] = pixels[source + byte]!;
+      }
+    }
+  }
+  if (phaseCrc !== null) {
+    const seal = phaseSeal(frames, bins);
+    for (let y = 0; y < bins; y++) seal.feed(y, pixels, y * stride);
+    const matches = seal.match(phaseCrc);
+    if (matches.includes(0)) return inferred ? null : damagedPrecision(meta, pixels, { tile: seal.tile, matches });
+  }
 
   const levels = new Uint8Array(frames * bins);
   const low = new Uint8Array(levels.length);
   const angle = new Uint16Array(levels.length);
-  const stride = frames * 6;
+  let repeatedBytes = phaseCrc === null;
+  let nonzero = false;
   for (let top = 0; top < bins; top += TRANSPOSE_ROWS) {
     const bottom = Math.min(bins, top + TRANSPOSE_ROWS);
     for (let frame = 0; frame < frames; frame++) {
@@ -424,14 +644,61 @@ async function fromPrecision(info: PngInfo, meta: Meta): Promise<Decoded | null>
       let i = frame * bins + bins - 1 - top;
       for (let y = top; y < bottom; y++, at += stride, i--) {
         const g = pixels[at + 2]!;
-        if (pixels[at] !== RAMP[g * 3] || pixels[at + 4] !== RAMP[g * 3 + 2]) return null;
+        if (!onRamp(pixels[at]!, g, pixels[at + 4]!)) return inferred ? null : damagedPrecision(meta, pixels);
+        if (repeatedBytes) {
+          repeatedBytes = pixels[at] === pixels[at + 1] && g === pixels[at + 3] &&
+            pixels[at + 4] === pixels[at + 5];
+          nonzero ||= g > 0;
+        }
         levels[i] = g;
         low[i] = pixels[at + 3]!;
         angle[i] = (pixels[at + 1]! << 8) | pixels[at + 5]!;
       }
     }
   }
-  return { spec: { meta, levels, phaseCos: null, phaseSin: null, precision: { low, angle } }, mode: "exact", guessed: false };
+  if (repeatedBytes && nonzero) return damagedPrecision(meta, pixels);
+  return {
+    spec: { meta, levels, phaseCos: null, phaseSin: null, precision: { low, angle } },
+    mode: inferred ? "degraded" : "exact",
+    guessed: inferred,
+  };
+}
+
+function damagedPrecision(
+  meta: Meta,
+  pixels: Uint8Array,
+  checked?: { tile: (x: number, y: number) => number; matches: Uint8Array },
+): Decoded {
+  const { frames, bins } = meta;
+  const levels = new Uint8Array(frames * bins);
+  const precision = checked?.matches.includes(1) ? {
+    low: new Uint8Array(levels.length),
+    angle: new Uint16Array(levels.length),
+    valid: new Uint8Array(Math.ceil(levels.length / 8)),
+  } : undefined;
+  for (let y = 0; y < bins; y++) {
+    let p = y * frames * 6;
+    let i = bins - 1 - y;
+    for (let x = 0; x < frames; x++, i += bins, p += 6) {
+      const g = pixels[p + 2]!;
+      if (precision && checked?.matches[checked.tile(x, y)] === 1 && onRamp(pixels[p]!, g, pixels[p + 4]!)) {
+        levels[i] = g;
+        precision.low[i] = pixels[p + 3]!;
+        precision.angle[i] = (pixels[p + 1]! << 8) | pixels[p + 5]!;
+        precision.valid[i >>> 3] = precision.valid[i >>> 3]! | (1 << (i & 7));
+      } else {
+        levels[i] = pixelLevel(pixels[p]!, g, pixels[p + 4]!);
+      }
+    }
+  }
+  return {
+    spec: {
+      meta, levels, phaseCos: null, phaseSin: null,
+      ...(precision?.valid.some(Boolean) ? { precision, phaseWeak: true } : {}),
+    },
+    mode: "degraded",
+    guessed: false,
+  };
 }
 
 export async function imageToSpectrum(file: Blob, fileName: string): Promise<Decoded> {
@@ -445,151 +712,164 @@ export async function imageToSpectrum(file: Blob, fileName: string): Promise<Dec
   if (!dims || dims.width < 1 || dims.height < 1) throw new Error(t("errImageDecode"));
   if (!validSize(dims.width, dims.height)) throw new Error(t("errImageDimensions"));
   await kernelReady();
-  let meta = metaFromName(fileName);
+  const named = filenameParameters(fileName);
+  let meta = named?.meta ?? null;
+  let recordedBins = named?.recordedBins ?? false;
+  let signed = named?.signed ?? false;
   let rgba: Awaited<ReturnType<typeof bitmapPixels>> | null = null;
   if (container === "png") {
     const bytes = new Uint8Array(await file.arrayBuffer());
     const png = inspectPng(bytes);
     if (!png) throw new Error(t("errImageDecode"));
-    meta = textToMeta(png.meta ?? "") ?? meta;
-    if (meta?.precision) {
+    const recorded = textToMeta(png.meta ?? "");
+    meta = recorded ?? meta;
+    recordedBins ||= !!recorded;
+    signed ||= png.id !== null;
+    if (meta?.precision || (!meta && png.phaseCrc)) {
       const decoded = await fromPrecision(png, meta);
       if (decoded) return decoded;
-    } else if (meta?.exact) {
+    }
+    if (meta?.exact && !meta.precision) {
       const pixels = await readRgbaPng(png);
       if (pixels) rgba = { ...dims, pixels };
-    } else {
+    } else if (!meta?.precision) {
       const indexed = await readIndexedRamp(png);
       if (indexed) {
-        const decoded = fromIndexed(indexed, meta);
-        if (decoded) return decoded;
+        const decoded = fromIndexed(indexed, meta, png.bitDepth);
+        if (decoded) {
+          if (png.cues && meta && png.meta) {
+            const { spec } = decoded;
+            const cues = await readCues(png.cues, spec.levels, metaToText(meta), meta.frames, meta.bins);
+            if (cues) spec.phaseCues = cues;
+          }
+          return decoded;
+        }
       }
     }
   }
   const { pixels, width: w, height } = rgba ?? await bitmapPixels(file);
-  const preciseHeight = meta?.precision && w === meta.frames &&
-      (height === meta.bins || height === meta.bins + stubRows()) ? meta.bins : 0;
-  const stub = preciseHeight ? null : stubFromPixels(pixels, w, height);
-  const h = preciseHeight || (stub
-    ? Math.max(2, height - Math.max(1, Math.round((stubRows() * w) / stub.width))) : height);
+  const panels = meta?.exact && !meta.precision ? BANDS : 1;
+  const originalRows = recordedBins && meta ? meta.bins * panels : null;
+  const at: PixelLuma = (x, y) => {
+    const p = (y * w + x) * 4;
+    return luma(pixels[p]!, pixels[p + 1]!, pixels[p + 2]!);
+  };
+  const nativeSize = originalRows !== null && meta !== null && !!(nativeRepeat(w, height, meta.frames, originalRows) ||
+    (panels === 1 && partialSignatureRepeat(w, height, meta, at)));
+  const ticket = nativeSize ? null : protectedTicket(w, height, at, meta);
+  const legacy = !nativeSize && !ticket && !signed ? stubFromRows(w, height, at) : null;
+  const stub = ticket?.info ?? legacy;
+  const footer = legacy
+    ? meta === null || legacy.width === meta.frames
+    : meta !== null && !nativeSize && !signed && !ticket && matchesFooter(pixels, w, height, meta);
+  const frames = meta?.frames ?? stub?.width ?? w;
+  const branded = ticket?.start ?? (!nativeSize && signed && meta && originalRows !== null
+    ? signatureBoundary(w, height, meta, originalRows, at)
+    : null);
+  const h = nativeSize ? originalRows! : branded ??
+    (meta || stub ? imageRows(w, height, frames, originalRows, footer) : height);
+  const rowScale = ticket?.scale ?? w / (branded !== null ? imageLayout(frames).width : frames);
 
-  if (meta?.precision) {
-    const next = w === meta.frames && h === meta.bins ? meta : rescaled(meta, w, h);
-    const levels = sampleLevels(pixels, w, 0, h, next.frames, next.bins);
-    return { spec: { meta: next, levels, phaseCos: null, phaseSin: null }, mode: "degraded", guessed: false };
+  if (meta && !recordedBins && !meta.exact) {
+    const inferred = Math.max(2, Math.round(h / rowScale));
+    if (inferred < meta.bins - 2) meta = { ...meta, bins: inferred };
   }
 
-  if (stub && (!stub.exact || h >= BANDS) && (meta === null || w < stub.width * 0.95)) {
-    const bins0 = stub.win / 2 + 1;
-    const hop = hopOfWin(stub.win);
-    const frames0 = fitImageFrames(stub.width, bins0, hop, stub.exact);
-    const meta0: Meta = {
-      sr: stub.sr,
-      win: stub.win,
-      hop,
-      frames: frames0,
-      bins: bins0,
-      samples: frames0 * hop,
-      bits: stub.exact ? 0 : 8,
-      ref: meta?.ref ?? 0,
-      exact: stub.exact,
-    };
-    if (stub.exact) {
-      const bandRows = Math.max(1, Math.floor(h / BANDS));
-      const levels = sampleLevels(pixels, w, 0, bandRows, frames0, bins0);
-      const ph = samplePhase(pixels, w, bandRows, bandRows, frames0, bins0);
-      const scaled = w < stub.width * 0.95;
-      const th = scaled ? READ_TUNE.phaseReliable : READ_TUNE.phaseReliableJpeg;
-      const strong = ph.reliability >= th;
-      const weak =
-        !strong && w >= stub.width * 0.6 && ph.reliability >= READ_TUNE.phaseAnchor;
-      const keep = strong || weak;
-      return {
-        spec: {
-          meta: meta0,
-          levels,
-          phaseCos: keep ? ph.cos : null,
-          phaseSin: keep ? ph.sin : null,
-          phaseW: keep ? ph.w : null,
-          phaseWeak: weak,
-        },
-        mode: "degraded",
-        guessed: false,
-      };
-    }
+  const inferredSettings = !meta && !!ticket;
+  if (!meta && stub && (!stub.exact || h >= BANDS)) {
+    const full = stub.win / 2 + 1;
+    const bins = stub.exact ? full : Math.max(2, Math.min(full, Math.round(h / rowScale)));
+    meta = metadataFromTicket(stub, bins, stub.exact ? 0 : 8);
+  }
+
+  const guessed = meta === null && recognizeExact(pixels, w, h);
+  if (guessed) meta = metaFromGeometry(w, Math.floor(h / BANDS), true, 0);
+
+  if (meta?.exact && !meta.precision && h >= BANDS) {
+    const bandRows = Math.floor(h / BANDS);
+    const { frames, bins } = meta;
+    const levels = sampleLevels(pixels, w, 0, bandRows, frames, bins);
+    const ph = samplePhase(pixels, w, h - bandRows, bandRows, frames, bins);
+    const strong = container === "png" && w === frames && h === BANDS * bins &&
+      ph.reliability >= PHASE_TRUST.intact;
+    const keep = strong || ph.reliability >= PHASE_TRUST.anchor;
     return {
       spec: {
-        meta: meta0,
-        levels: sampleLevels(pixels, w, 0, h, frames0, bins0),
-        phaseCos: null,
-        phaseSin: null,
-      },
-      mode: "degraded",
-      guessed: false,
-    };
-  }
-
-  let m0 = meta;
-  if (m0 === null && recognizeExact(pixels, w, h)) {
-    m0 = metaFromGeometry(w, Math.floor(h / 2), true, 0);
-  }
-
-  const known = m0 !== null;
-  const exact = m0 !== null && m0.exact && h >= BANDS;
-  const bandRows = exact ? Math.max(1, Math.floor(h / BANDS)) : h;
-  const intact = m0 !== null && w === m0.frames && bandRows === m0.bins;
-
-  if (exact && m0) {
-    const next = intact ? m0 : rescaled(m0, w, bandRows);
-    const levels = sampleLevels(pixels, w, 0, bandRows, next.frames, next.bins);
-    const ph = samplePhase(pixels, w, bandRows, bandRows, next.frames, next.bins);
-    const strong = ph.reliability >= READ_TUNE.phaseReliable;
-    const weak =
-      !strong && w >= m0.frames * 0.6 && ph.reliability >= READ_TUNE.phaseAnchor;
-    const keep = strong || weak;
-    const mode: ReadMode = intact ? "exact" : "degraded";
-    return {
-      spec: {
-        meta: next,
+        meta,
         levels,
         phaseCos: keep ? ph.cos : null,
         phaseSin: keep ? ph.sin : null,
         phaseW: keep ? ph.w : null,
-        phaseWeak: weak,
+        phaseWeak: keep && !strong,
       },
-      mode,
-      guessed: !known,
+      mode: strong ? "exact" : "degraded",
+      guessed,
     };
   }
 
-  const frames = m0 !== null ? Math.min(w, m0.frames) : Math.min(w, FOREIGN_FRAMES);
-  const rows = Math.max(2, Math.min(intact && m0 ? m0.bins : bandRows, 1025));
-  let next: Meta;
-  if (m0 !== null && !m0.exact) {
-    next = intact ? m0 : rescaled(m0, w, bandRows);
-  } else {
-    next = paramsForImage(frames, rows, DEFAULT_SR, 8, 0, false);
-  }
-
-  const levels = sampleLevels(pixels, w, 0, bandRows, next.frames, next.bins);
-
-  const mode: ReadMode = !known ? "foreign" : intact ? "compact" : "degraded";
+  const next = meta ?? paramsForImage(Math.min(w, FOREIGN_FRAMES), Math.max(2, Math.min(h, 1025)), DEFAULT_SR, 8, 0, false);
+  const levels = sampleLevels(pixels, w, 0, h, next.frames, next.bins);
+  const mode: ReadMode = meta === null ? "foreign" : !meta.exact && nativeSize ? "compact" : "degraded";
   return {
     spec: { meta: next, levels, phaseCos: null, phaseSin: null },
     mode,
-    guessed: false,
+    guessed: inferredSettings,
   };
 }
 
-function precisionPng(spec: Spectrum, precision: NonNullable<Spectrum["precision"]>): Promise<Blob> {
-  const { frames, bins, sr, win } = spec.meta;
-  const stub = stubFits(frames) ? stubLuma(frames, sr, win, false) : null;
-  const height = bins + (stub ? stubRows() : 0);
-  return rgb16Png(frames, height, metaToText(spec.meta), (y, row) => {
-    const bin = bins - 1 - y;
-    for (let frame = 0; frame < frames; frame++) {
-      const p = frame * 6;
-      if (bin >= 0) {
+function repeatColumns(row: Uint8Array, frames: number, repeat: number, channels: number): void {
+  if (repeat === 1) return;
+  for (let f = frames - 1; f >= 0; f--) {
+    const from = f * channels;
+    const to = from * repeat;
+    if (channels === 1) {
+      row.fill(row[from]!, to, to + repeat);
+    } else {
+      for (let x = 0; x < repeat; x++) row.copyWithin(to + x * channels, from, from + channels);
+    }
+  }
+}
+
+const SIGNATURE_RGB16 = [
+  [5, 13, 10], [43, 76, 61], [161, 190, 177], [239, 249, 243],
+].map(color => Uint8Array.from(color.flatMap(channel => [channel, channel])));
+
+function imageFooter(meta: Meta, id: string) {
+  const layout = imageLayout(meta.frames);
+  const signature = makeExportSignature(layout.width, id);
+  const offset = signatureTicketOffset(layout.width);
+  const strip = stubInsetLuma(layout.width, meta.frames, meta.sr, meta.win);
+  const bandRows = strip ? stubRows() : 0;
+  const roles = strip && Uint8Array.from(strip, value => value > 125 ? SIGNATURE_INK.text : SIGNATURE_INK.background);
+  return {
+    ...layout,
+    rows: layout.rows + bandRows,
+    row(y: number, destination: Uint8Array): void {
+      if (roles && y >= offset && y < offset + bandRows) {
+        destination.set(roles);
+      } else {
+        signature.row(y >= offset + bandRows ? y - bandRows : y, destination);
+      }
+    },
+  };
+}
+
+function precisionPng(
+  spec: Spectrum,
+  precision: NonNullable<Spectrum["precision"]>,
+  metadata: string,
+  id: string,
+): Promise<Blob> {
+  const { frames, bins } = spec.meta;
+  const footer = imageFooter(spec.meta, id);
+  const { width, repeat, rows } = footer;
+  const colors = new Uint8Array(width);
+  const seal = phaseSeal(frames, bins);
+  return rgb16Png(width, bins + rows, metadata, (y, row) => {
+    if (y < bins) {
+      const bin = bins - 1 - y;
+      for (let frame = 0; frame < frames; frame++) {
+        const p = frame * 6;
         const i = frame * bins + bin;
         const g = spec.levels[i]!;
         const a = precision.angle[i]!;
@@ -599,15 +879,17 @@ function precisionPng(spec: Spectrum, precision: NonNullable<Spectrum["precision
         row[p + 3] = precision.low[i]!;
         row[p + 4] = RAMP[g * 3 + 2]!;
         row[p + 5] = a;
-      } else {
-        const value = stub![frame]!;
-        row.fill(value, p, p + 6);
       }
+      seal.feed(y, row, 0);
+      repeatColumns(row, frames, repeat, 6);
+    } else {
+      footer.row(y - bins, colors);
+      for (let x = 0; x < width; x++) row.set(SIGNATURE_RGB16[colors[x]!]!, x * 6);
     }
-  });
+  }, seal.text, id);
 }
 
-async function compactPng(spec: Spectrum): Promise<Blob> {
+async function compactPng(spec: Spectrum, metadata: string, id: string): Promise<Blob> {
   const { meta, levels } = spec;
   const steps = stepsOf(meta.bits);
   const depth = steps <= 1 ? 1 : steps <= 3 ? 2 : steps <= 15 ? 4 : 8;
@@ -622,36 +904,37 @@ async function compactPng(spec: Spectrum): Promise<Blob> {
   }
 
   const { frames, bins } = meta;
-  const stub = stubFits(frames) ? stubLuma(frames, meta.sr, meta.win, false) : null;
-  const rows = stub ? stubRows() : 0;
-  const packed = new Uint8Array(frames * (bins + rows));
-  for (let row = 0; row < bins; row++) {
-    const b = bins - 1 - row;
-    const at = row * frames;
-    for (let f = 0; f < frames; f++)
-      packed[at + f] = Math.round((levels[f * bins + b]! * steps) / 255);
-  }
-  if (stub) {
-    const dark = 0;
-    const light = steps;
-    for (let i = 0; i < rows * frames; i++)
-      packed[bins * frames + i] = stub[i % frames]! > 125 ? light : dark;
-  }
-
+  const footer = imageFooter(meta, id);
+  const { width, repeat, rows } = footer;
+  const colors = [0, Math.max(1, Math.round(steps * 0.22)), Math.round(steps * 0.72), steps];
+  const cues = spec.phaseCues ? await writeCues(spec.phaseCues, levels, metadata) : undefined;
   const bytes = await indexedPng(
-    packed,
-    frames,
+    (y, row) => {
+      if (y < bins) {
+        const b = bins - 1 - y;
+        for (let f = 0; f < frames; f++) row[f] = Math.round((levels[f * bins + b]! * steps) / 255);
+        repeatColumns(row, frames, repeat, 1);
+      } else {
+        footer.row(y - bins, row);
+        for (let x = 0; x < width; x++) row[x] = colors[row[x]!]!;
+      }
+    },
+    width,
     bins + rows,
     depth,
     palette,
-    metaToText(meta),
+    metadata,
+    cues,
+    id,
   );
   return new Blob([bytes], { type: "image/png" });
 }
 
 export async function spectrumToPng(spec: Spectrum): Promise<Blob> {
   await kernelReady();
-  if (spec.precision) return precisionPng(spec, spec.precision);
-  if (spec.meta.exact) throw new Error("The spectrum has no 16-bit phase data");
-  return compactPng(spec);
+  if (spec.meta.exact && (!spec.precision || spec.precision.valid))
+    throw new Error("The spectrum has no 16-bit phase data");
+  const metadata = metaToText(spec.meta);
+  const id = await exportId(spec, metadata);
+  return spec.precision ? precisionPng(spec, spec.precision, metadata, id) : compactPng(spec, metadata, id);
 }

@@ -30,8 +30,10 @@ export function sameSpectrum(a: Spectrum, b: Spectrum): boolean {
     equal(a.phaseCos, b.phaseCos) &&
     equal(a.phaseSin, b.phaseSin) &&
     equal(a.phaseW, b.phaseW) &&
+    equal(a.phaseCues, b.phaseCues) &&
     equal(a.precision?.low, b.precision?.low) &&
-    equal(a.precision?.angle, b.precision?.angle);
+    equal(a.precision?.angle, b.precision?.angle) &&
+    equal(a.precision?.valid, b.precision?.valid);
 }
 
 async function recode(blob: Blob, mode: "jpeg" | "half"): Promise<Blob | null> {

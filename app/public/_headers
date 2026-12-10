@@ -10,3 +10,6 @@
   Cache-Control: no-cache
 /sw.js
   Cache-Control: no-cache
+/skills/spectrum/SKILL.md
+  Content-Type: text/markdown; charset=utf-8
+  Content-Disposition: inline

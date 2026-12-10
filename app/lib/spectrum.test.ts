@@ -4,6 +4,7 @@ import type { Samples } from "./arrays";
 import { attachKernel, loadDsp } from "./dsp";
 import { imageToSpectrum, metaFromGeometry, metaFromName, metaToText, recognizeExact, samplePhase, spectrumToPng, textToMeta } from "./image";
 import { downloadName } from "./container";
+import { spectralDistance } from "./metric";
 import { indexedPng, readIndexedRamp } from "./png";
 import { RAMP } from "./palette";
 import { BANDS, MAX_FRAMES, MAX_PIXELS, MAX_SAMPLES, encode, fitEncode, maxFramesFor, paramsForImage, rowsFor, shapeFor, synthesise } from "./spectrum";
@@ -218,7 +219,7 @@ describe("crop", () => {
 });
 
 describe("compact round trip", () => {
-  test("the image is one magnitude band, nothing hidden", async () => {
+  test("one magnitude band with a small separate cue payload", async () => {
     const sr = 8000;
     const pcm = signal(sr * 2, sr);
     const spec = await encode(pcm, sr, VOICE);
@@ -227,6 +228,7 @@ describe("compact round trip", () => {
     expect(spec.phaseSin).toBeNull();
     expect(spec.meta.bins).toBe(winOf(VOICE) / 2 + 1);
     expect(spec.levels.length).toBe(spec.meta.frames * spec.meta.bins);
+    expect(spec.phaseCues?.length).toBe(spec.meta.frames * 6);
   });
 
   test("four bits means sixteen distinct levels", async () => {
@@ -247,12 +249,14 @@ describe("compact round trip", () => {
     expect(localCorrelation(pcm, back, sr)).toBeGreaterThan(0.6);
   });
 
-  test("more bits sound closer", async () => {
+  test("more bits preserve the spectral detail", async () => {
     const sr = 8000;
     const pcm = resample(signal(sr * 2, 44100), 44100, sr);
-    const at = async (bits: number) =>
-      localCorrelation(pcm, await synthesise(await encode(pcm, sr, { ...VOICE, bits })), sr);
-    expect(await at(8)).toBeGreaterThan(await at(2));
+    const at = async (bits: number) => {
+      const out = await synthesise(await encode(pcm, sr, { ...VOICE, bits }));
+      return spectralDistance(pcm, out).lsd;
+    };
+    expect(await at(8)).toBeLessThan(await at(2));
   });
 
   test("fine quality helps phase-free images and never regresses", async () => {

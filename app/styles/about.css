@@ -1,7 +1,9 @@
 .about {
   width: min(100% - 2rem, 29rem);
-  max-height: calc(100dvh - 2rem);
-  padding: 1.25rem;
+  max-height: calc(100dvh - max(1rem, env(safe-area-inset-top)) - max(1rem, env(safe-area-inset-bottom)));
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-6);
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
   background: var(--surface);
@@ -53,7 +55,7 @@
 }
 
 .about p {
-  margin-block: 0.75rem;
+  margin-block: var(--space-3);
   color: var(--muted);
 }
 
@@ -62,6 +64,6 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
-  margin-block-start: 1rem;
+  gap: var(--space-2);
+  margin-block-start: var(--space-4);
 }

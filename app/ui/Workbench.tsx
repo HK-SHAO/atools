@@ -1,7 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import type { Samples } from "../lib/arrays";
 import type { LossRow } from "../lib/audit";
-import type { ReadMode } from "../lib/container";
 import { t, type Key } from "../lib/i18n";
 import { hasStrongPhase, type Spectrum } from "../lib/spectrum";
 import { wavFile } from "../lib/wav";
@@ -12,13 +11,6 @@ import { Spectrogram } from "./Spectrogram";
 import { useAudit } from "./useAudit";
 import { clock, usePlayback } from "./usePlayback";
 import type { Project, SetEncode, Stage } from "./useStudio";
-
-const MODE_NOTE: Record<ReadMode, Key | null> = {
-  exact: "readExact",
-  compact: null,
-  degraded: "readDegraded",
-  foreign: "readForeign",
-};
 
 const CASE_LABEL: Record<LossRow["kind"], Key> = {
   original: "case",
@@ -58,34 +50,28 @@ function download(blob: Blob, filename: string): void {
 }
 
 function QualityResults({ rows, compact }: { rows: LossRow[]; compact: boolean }) {
-  const original = rows[0];
   return (
-    <>
-      {!compact && original && original.identical && (
-        <p className="muted">{t("selfCheck")}</p>
-      )}
-      <table className="metrics">
-        <caption className="sr-only">{t("quality")}</caption>
-        <thead>
-          <tr>
-            <th scope="col">{t("imageVariant")}</th>
-            {!compact && <th scope="col">{t("correlation")}</th>}
-            {!compact && <th scope="col">{t("snr")}</th>}
-            <th scope="col">{t("lossLsd")}</th>
+    <table className="metrics">
+      <caption className="sr-only">{t("quality")}</caption>
+      <thead>
+        <tr>
+          <th scope="col">{t("imageVariant")}</th>
+          {!compact && <th scope="col">{t("correlation")}</th>}
+          {!compact && <th scope="col">{t("snr")}</th>}
+          <th scope="col">{t("lossLsd")}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map(row => (
+          <tr key={row.kind}>
+            <th scope="row">{t(CASE_LABEL[row.kind])}</th>
+            {!compact && <td>{Math.round((row.corr ?? 0) * 100)}%</td>}
+            {!compact && <td>{row.snr?.toFixed(1)}{"\u00a0dB"}</td>}
+            <td>{row.lsd.toFixed(1)}{"\u00a0dB"}</td>
           </tr>
-        </thead>
-        <tbody>
-          {rows.map(row => (
-            <tr key={row.kind}>
-              <th scope="row">{t(CASE_LABEL[row.kind])}</th>
-              {!compact && <td>{Math.round((row.corr ?? 0) * 100)}%</td>}
-              {!compact && <td>{row.snr?.toFixed(1)} dB</td>}
-              <td>{row.lsd.toFixed(1)} dB</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </>
+        ))}
+      </tbody>
+    </table>
   );
 }
 
@@ -111,25 +97,43 @@ export function Workbench({ project, onEnc, restore, stage, hint, onClear }: Pro
   const audioSource = project.kind === "audio" ? project : null;
   const audit = useAudit(audioSource?.ref ?? null, spec, audioSource?.image ?? null, name, busy, audioFine ? null : audio);
   const wav = useRef<{ pcm: Samples; blob: Blob } | null>(null);
+  const pendingSave = useRef<symbol | null>(null);
 
-  useLayoutEffect(() => () => { wav.current = null; }, [audio, spec]);
+  useLayoutEffect(() => () => {
+    pendingSave.current = null;
+    wav.current = null;
+  }, [spec]);
+  useLayoutEffect(() => {
+    if (wav.current?.pcm !== audio) wav.current = null;
+  }, [audio]);
 
-  function saveAudio() {
-    if (busy) return;
-    if (!audio) {
-      void prepare();
-      return;
+  async function saveAudio() {
+    if (busy || pendingSave.current) return;
+    const id = Symbol();
+    pendingSave.current = id;
+    try {
+      const pcm = audio ?? await prepare();
+      if (!pcm || pendingSave.current !== id) return;
+      if (wav.current?.pcm !== pcm) wav.current = { pcm, blob: new Blob([wavFile(pcm, meta.sr)], { type: "audio/wav" }) };
+      download(wav.current.blob, `${name.replace(/\.[^.]+$/, "") || "spectrum"}.wav`);
+    } finally {
+      if (pendingSave.current === id) pendingSave.current = null;
     }
-    if (wav.current?.pcm !== audio) {
-      wav.current = { pcm: audio, blob: new Blob([wavFile(audio, meta.sr)], { type: "audio/wav" }) };
-    }
-    download(wav.current.blob, `${name.replace(/\.[^.]+$/, "") || "spectrum"}.wav`);
   }
 
   const compact = !meta.exact;
-  const imageNote = project.kind === "image" ? MODE_NOTE[project.mode] : null;
-  const canRefine = !hasStrongPhase(spec);
-  const qualityAvailable = audioSource || canRefine;
+  const verifyLabel = audit.loss
+    ? audit.loss.some(row => row.kind === "original" && row.identical) ? "selfCheck" : "verifyDone"
+    : audit.checking ? "cancel" : "verify";
+  const refineBlocked = audioFine || busy || audit.checking || hasStrongPhase(spec);
+  const refine = (
+    <button type="button" className="act refine-action"
+      aria-disabled={refineBlocked} aria-live="polite" onClick={() => {
+        if (!refineBlocked) void restore(spec, true);
+      }}>
+      {t(audioFine ? "hintRefined" : "rebuildPhase")}
+    </button>
+  );
 
   return (
     <div className="workspace">
@@ -159,7 +163,6 @@ export function Workbench({ project, onEnc, restore, stage, hint, onClear }: Pro
             <span ref={playback.timeRef}>0:00</span>
             <span className="muted"> / {clock(duration)}</span>
           </p>
-          <p className="output-label">{t("outputAudio")}</p>
         </div>
 
         <Spectrogram
@@ -169,52 +172,49 @@ export function Workbench({ project, onEnc, restore, stage, hint, onClear }: Pro
           onSeek={playback.seek}
           onScrub={playback.scrub}
           onCancel={playback.cancelScrub}
-          disabled={blocked}
+          disabled={blocked || duration <= 0}
         />
 
-        <div className="facts">
-          <span>{meta.sr / 1000} kHz</span>
-          {audioSource && (
-            <>
-              <span>{t(compact ? "storeCompact" : "storeExact")}</span>
-              <span>{fileSize(audioSource.image.size)}</span>
-            </>
-          )}
+        <div className="output">
+          <div className="facts">
+            <span>{meta.sr / 1000} kHz</span>
+            {audioSource && (
+              <>
+                <span>{t(compact ? "storeCompact" : "storeExact")}</span>
+                <span>{fileSize(audioSource.image.size)}</span>
+              </>
+            )}
+          </div>
+          <div className="actions exports">
+            {audioSource && (
+              <button type="button" className="act primary" disabled={blocked}
+                onClick={() => download(audioSource.image, audioSource.imageName)}>
+                {t("saveImage")}
+              </button>
+            )}
+            <button type="button" className={audioSource ? "act" : "act primary"}
+              aria-disabled={busy} onClick={() => void saveAudio()}>
+              {t("saveAudio")}
+            </button>
+            {!audioSource && refine}
+          </div>
         </div>
 
-        {(hint || imageNote) && <p className="muted">{hint ?? (imageNote && t(imageNote))}</p>}
+        {hint && <p className="muted" role="status">{hint}</p>}
         {playback.error && <p className="notice error" role="alert">{playback.error}</p>}
 
-        <div className="actions exports">
-          {audioSource && (
-            <button type="button" className="act primary" disabled={blocked}
-              onClick={() => download(audioSource.image, audioSource.imageName)}>
-              {t("saveImage")}
-            </button>
-          )}
-          <button type="button" className={audioSource ? "act" : "act primary"}
-            aria-disabled={busy} onClick={saveAudio}>
-            {t(audio ? "saveAudio" : "prepareAudio")}
-          </button>
-        </div>
-
-        {qualityAvailable && (
+        {audioSource && (
           <Fold label={t("quality")} className="quality" onClose={audit.cancel}>
-            <div className="actions">
-              {audioSource && (
-                <button type="button" className="act" disabled={busy}
-                  onClick={audit.checking ? audit.cancel : audit.check}>
-                  {t(audit.checking ? "cancel" : "verify")}
-                </button>
-              )}
-              {canRefine && (
-                <button type="button" className="act" aria-disabled={busy || audit.checking || audioFine}
-                  onClick={() => {
-                    if (!busy && !audit.checking && !audioFine) void restore(spec, true);
-                  }}>
-                  {t(audioFine ? "hintRefined" : "rebuildPhase")}
-                </button>
-              )}
+            <div className="actions quality-tools">
+              <button type="button" className="act"
+                aria-disabled={busy || !!audit.loss} aria-live="polite" onClick={() => {
+                  if (busy || audit.loss) return;
+                  if (audit.checking) audit.cancel();
+                  else void audit.check();
+                }}>
+                {t(verifyLabel)}
+              </button>
+              {refine}
             </div>
             {audit.checking && <progress aria-label={t("verifying")} max={1} value={audit.progress} />}
             {audit.error && <p className="notice error" role="alert">{audit.error}</p>}

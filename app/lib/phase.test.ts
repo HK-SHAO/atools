@@ -3,7 +3,7 @@ import { readWasm } from "../../scripts/moon";
 import type { Samples } from "./arrays";
 import { attachKernel, loadDsp, mustKernel } from "./dsp";
 import { compare } from "./metric";
-import { seedWithAnchor } from "./phase";
+import { repairMagnitude, seedWithAnchor } from "./phase";
 import { resample } from "./resample";
 import { synthesise, type Spectrum } from "./spectrum";
 import { hannOf, Frames, overlapGain } from "./stft";
@@ -92,6 +92,40 @@ describe("binding the initial phase", () => {
     const without = await synthesise(spec);
     const anchored = await synthesise({ ...spec, phaseCos, phaseSin, phaseW, phaseWeak: true });
     expect(compare(reference, anchored).snr).toBeGreaterThan(compare(reference, without).snr + 2);
+  });
+});
+
+describe("compact magnitude repairs", () => {
+  const bins = 8;
+  const frame = Uint8Array.of(15, 35, 175, 190, 170, 155, 35, 15);
+
+  test("limits an isolated spike without modifying the supplied magnitudes or a sustained ridge", () => {
+    const frames = 9;
+    const clean = new Uint8Array(frames * bins);
+    for (let i = 0; i < frames; i++) clean.set(frame, i * bins);
+    expect(repairMagnitude(clean, frames, bins)).toBe(clean);
+
+    const dirty = clean.slice();
+    const spike = 3 * bins + 1;
+    dirty[spike] = 255;
+    const result = repairMagnitude(dirty, frames, bins);
+    expect(dirty[spike]).toBe(255);
+    expect(result[spike]).toBe(191);
+    result[spike] = frame[1]!;
+    expect(result).toEqual(clean);
+  });
+
+  test("fills one lost column between stable neighbors and leaves silence before an onset intact", () => {
+    const frames = 11;
+    const levels = new Uint8Array(frames * bins);
+    for (let i = 3; i < frames; i++) levels.set(frame, i * bins);
+    const clean = levels.slice();
+    levels.fill(0, 6 * bins, 7 * bins);
+
+    const repaired = repairMagnitude(levels, frames, bins);
+    expect(repaired.subarray(6 * bins, 7 * bins)).toEqual(frame);
+    expect(repaired).toEqual(clean);
+    expect(levels.subarray(6 * bins, 7 * bins)).toEqual(new Uint8Array(bins));
   });
 });
 

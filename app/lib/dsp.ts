@@ -55,10 +55,11 @@ interface Kernel {
   dsp_stub_fits(w: number): number;
   dsp_stub_paint(handle: number, w: number, sr: number, win: number, exact: number): number;
   dsp_stub_luma(handle: number, w: number, sr: number, win: number, exact: number): number;
+  dsp_stub_inset_luma(handle: number, w: number, frames: number, sr: number, win: number): number;
   dsp_stub_decode(handle: number, n: number): number;
 }
 
-export const ABI = 9;
+export const ABI = 11;
 
 const PROBE = 8;
 

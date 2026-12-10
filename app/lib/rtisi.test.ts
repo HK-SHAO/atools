@@ -61,6 +61,39 @@ describe("rtisi (the three things that cross the boundary)", () => {
     expect(indexed).toEqual(output);
   });
 
+  test("sparse cues resolve phase and polarity ambiguity without shifting the output", async () => {
+    const { x, mag, truth, frames, bins, win, hop, samples } = fixture(256, 64, 4800);
+    const run = (cues?: Uint8Array) =>
+      rtisiLa(mag, frames, bins, win, hop, samples, { seed: { cues } });
+    const correlation = (y: Float64Array): number => {
+      let xy = 0, xx = 0, yy = 0;
+      for (let i = 0; i < samples; i++) {
+        xy += x[i]! * y[i]!;
+        xx += x[i]! * x[i]!;
+        yy += y[i]! * y[i]!;
+      }
+      return xy / Math.sqrt(xx * yy);
+    };
+    const base = await run();
+    const sign = correlation(base) > 0 ? -1 : 1;
+    const cues = new Uint8Array(frames * 6);
+    for (let f = 0; f < frames; f++) {
+      const start = f * bins;
+      let strongest = 0;
+      for (let b = 1; b < bins; b++) {
+        if (mag[start + b]! > mag[start + strongest]!) strongest = b;
+      }
+      const at = f * 6;
+      cues[at] = (strongest + 1) & 255;
+      cues[at + 1] = (strongest + 1) >>> 8;
+      cues[at + 2] = Math.round(truth[start + strongest]! * 128 / Math.PI + (sign < 0 ? 128 : 0)) & 255;
+    }
+    expect(sign * correlation(await run(cues))).toBeGreaterThan(0.95);
+    await expect(run(cues.subarray(1))).rejects.toThrow("phase cue length");
+    expect(await run(cues.fill(255))).toEqual(base);
+    expect(await run(cues.fill(0))).toEqual(base);
+  });
+
   test("given the true phase it comes back nearly unchanged (the numbers on this host path really are right)", async () => {
     const fx = fixture(256, 64, 16000);
     const y = await rtisiLa(fx.mag, fx.frames, fx.bins, fx.win, fx.hop, fx.samples, {

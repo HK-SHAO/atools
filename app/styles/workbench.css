@@ -1,7 +1,7 @@
 .workspace {
   display: grid;
   align-items: start;
-  gap: 0.875rem;
+  gap: clamp(var(--space-3), 2vw, var(--space-6));
   transition: opacity var(--motion-panel) var(--ease-panel);
 }
 
@@ -11,22 +11,26 @@
   }
 }
 
-@media (min-width: 56rem) {
+@media (min-width: 50rem) {
   .workspace:has(.settings) {
-    grid-template-columns: minmax(0, 2fr) minmax(17rem, 1fr);
+    grid-template-columns: minmax(0, 1fr) clamp(18rem, 30%, 23rem);
   }
+}
+
+.preview,
+.settings {
+  container-type: inline-size;
 }
 
 .project-head {
   flex-wrap: nowrap;
   justify-content: space-between;
-  align-items: flex-start;
+  align-items: center;
 }
 
 .project-head h2 {
   font-size: clamp(1.125rem, 3vw, 1.5rem);
   letter-spacing: -0.015em;
-  padding-block: 0.375rem;
   overflow-wrap: anywhere;
 }
 
@@ -35,7 +39,7 @@
 }
 
 .transport {
-  gap: 0.25rem 0.75rem;
+  gap: var(--space-1) var(--space-3);
 }
 
 .play {
@@ -47,18 +51,49 @@
   font-variant-numeric: tabular-nums;
 }
 
-.output-label {
-  margin-inline-start: auto;
-  color: var(--muted);
-  font-size: 0.875rem;
+.time {
+  white-space: nowrap;
 }
 
 .facts {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.25rem 0.875rem;
+  gap: var(--space-1) var(--space-3);
   color: var(--muted);
   font-size: 0.875rem;
+}
+
+.output {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-4);
+}
+
+.exports .refine-action {
+  min-width: 7.25rem;
+}
+
+@container (width < 27rem) {
+  .output {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .exports {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 6.5rem), 1fr));
+    align-items: stretch;
+  }
+
+  .exports .act {
+    min-width: 0;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 32rem) {
+  .preview { gap: var(--space-3); }
 }
 
 .quality {
@@ -66,46 +101,88 @@
 }
 
 .quality .fold-body > * {
-  margin-block: 0.5rem;
+  margin-block: var(--space-2);
+}
+
+.quality-tools {
+  display: grid;
+  width: min(100%, 16.5rem);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 7rem), 1fr));
+  align-items: stretch;
 }
 
 .metrics {
   width: 100%;
   border-collapse: collapse;
-  font-size: max(0.8125rem, 0.85em);
-  text-align: start;
+  font-size: 0.875rem;
+  line-height: 1.35;
 }
 
 .metrics :is(th, td) {
-  padding: 0.5rem 0.25rem;
+  padding: var(--space-2) clamp(var(--space-1), 1.5cqi, var(--space-2));
   border-block-end: 1px solid var(--line);
+  text-align: end;
 }
 
 .metrics th {
   font-weight: 580;
-  text-align: start;
   overflow-wrap: anywhere;
 }
 
+.metrics thead th {
+  color: var(--muted);
+  vertical-align: bottom;
+}
+
+.metrics th:first-child {
+  padding-inline-start: 0;
+  text-align: start;
+}
+
+.metrics :is(th, td):last-child {
+  padding-inline-end: 0;
+}
+
+.metrics :is(th:first-child, td) {
+  white-space: nowrap;
+}
+
+.metrics tbody tr:last-child > * {
+  border-block-end: 0;
+}
+
+.settings {
+  gap: 0;
+}
+
 .settings h2 {
+  margin-block-end: var(--space-4);
   font-size: 1.125rem;
 }
 
-.mode-choices,
-.params {
+.settings > .actions {
+  margin-block-start: var(--space-4);
+}
+
+.settings > .notice {
+  margin-block-start: var(--space-3);
+}
+
+.mode-choices {
   display: grid;
-  gap: 0.5rem;
+  gap: var(--space-2);
 }
 
 .mode-choice {
   display: flex;
   align-items: center;
-  gap: 0.625rem;
-  padding: 0.5rem 0.75rem;
-  min-height: 2.75rem;
-  border: 1px solid var(--control);
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  min-height: var(--control-size);
+  border: 1px solid var(--line);
   border-radius: var(--r-md);
   cursor: pointer;
+  line-height: 1.35;
   transition:
     background-color var(--motion-control) ease-out,
     border-color var(--motion-control) ease-out;
@@ -115,6 +192,10 @@
   flex: none;
   margin: 0;
   accent-color: var(--accent);
+}
+
+.mode-choice input:focus-visible {
+  outline: none;
 }
 
 .mode-choice:has(:checked) {
@@ -129,26 +210,52 @@
 
 .mode-choice small {
   display: block;
+  margin-block-start: 0.125rem;
   color: var(--muted);
 }
 
+@media (hover: hover) {
+  .settings fieldset:not(:disabled) .mode-choice:not(:has(:checked)):hover {
+    background: var(--subtle);
+  }
+}
+
+.settings fieldset:disabled :is(.mode-choice, .params) {
+  opacity: 0.56;
+}
+
+.settings fieldset:disabled .mode-choice {
+  cursor: default;
+}
+
 .more {
-  margin-block-start: 0.5rem;
+  margin-block-start: var(--space-3);
+  border-block-start: 1px solid var(--line);
+}
+
+.params {
+  display: grid;
 }
 
 .params label {
   display: grid;
-  gap: 0.25rem;
+  gap: var(--space-1);
   min-width: 0;
   color: var(--muted);
   font-size: 0.875rem;
 }
 
-.params :is(input, select) {
+.params > label + label,
+.range-fields {
+  margin-block-start: var(--space-3);
+}
+
+.field-control {
+  display: block;
   width: 100%;
   min-width: 0;
-  min-height: 2.75rem;
-  padding: 0.375rem 0.5rem;
+  min-height: var(--control-size);
+  padding: var(--space-1) var(--space-3);
   border: 1px solid var(--control);
   border-radius: var(--r-md);
   background: var(--surface);
@@ -156,12 +263,79 @@
   font-size: 1rem;
 }
 
+.field-control::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.field-select {
+  position: relative;
+  min-width: 0;
+}
+
+.field-select select {
+  appearance: none;
+  padding-inline-end: 2.25rem;
+}
+
+.field-select::after {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-end: 0.9375rem;
+  width: 0.5rem;
+  height: 0.5rem;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-85%) rotate(45deg);
+  pointer-events: none;
+  content: "";
+}
+
+@media (forced-colors: active) {
+  .field-select select {
+    appearance: auto;
+    padding-inline-end: var(--space-3);
+  }
+
+  .field-select::after {
+    content: none;
+  }
+}
+
 .params input[aria-invalid="true"] {
   border-color: var(--error);
 }
 
-.range-fields {
+.compact-fields > div {
+  overflow-clip-margin: 5px;
+}
+
+.compact-fields .field-pair {
+  padding-block-start: var(--space-3);
+}
+
+.field-pair {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.5rem;
+  gap: var(--space-2);
+}
+
+@container (width >= 32rem) {
+  .mode-choices,
+  .params {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--space-3);
+  }
+
+  .params > label + label {
+    margin-block-start: 0;
+  }
+
+  .params > :not(label) {
+    grid-column: 1 / -1;
+  }
+
+  .field-pair {
+    gap: var(--space-3);
+  }
 }

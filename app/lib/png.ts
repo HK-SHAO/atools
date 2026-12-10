@@ -2,44 +2,87 @@ import type { Bytes } from "./arrays.ts";
 import { RAMP } from "./palette.ts";
 
 const SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
-const KEYWORD = "spectrum";
 const MAX_SIDE = 65_535;
 export const MAX_IMAGE_PIXELS = 24_000_000;
 export const MAX_IMAGE_BYTES = 64 * 1024 * 1024;
 const MAX_META_BYTES = 1024;
+const MAX_PHASE_SEAL_BYTES = 1024;
+const MAX_CUE_BYTES = 512 * 1024;
 
 let crcCache: Uint32Array | null = null;
 
 function crcTable(): Uint32Array {
   if (crcCache) return crcCache;
-  const t = new Uint32Array(256);
+  const t = new Uint32Array(4 * 256);
   for (let n = 0; n < 256; n++) {
     let c = n;
     for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
     t[n] = c >>> 0;
   }
+  for (let i = 256; i < t.length; i++) {
+    const c = t[i - 256]!;
+    t[i] = t[c & 0xff]! ^ (c >>> 8);
+  }
   crcCache = t;
   return t;
 }
 
-function crc32(bytes: Uint8Array, from: number, to: number): number {
+export function crc32(bytes: Uint8Array, from: number, to: number, initial = 0): number {
   const t = crcTable();
-  let c = 0xffffffff;
-  for (let i = from; i < to; i++) c = t[(c ^ bytes[i]!) & 0xff]! ^ (c >>> 8);
+  let c = initial ^ 0xffffffff;
+  let i = from;
+  for (; i + 4 <= to; i += 4) {
+    c ^= bytes[i]! | (bytes[i + 1]! << 8) | (bytes[i + 2]! << 16) | (bytes[i + 3]! << 24);
+    c = t[768 + (c & 0xff)]! ^ t[512 + ((c >>> 8) & 0xff)]! ^
+      t[256 + ((c >>> 16) & 0xff)]! ^ t[c >>> 24]!;
+  }
+  for (; i < to; i++) c = t[(c ^ bytes[i]!) & 0xff]! ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
 }
 
 const latin1 = (s: string): Bytes => Uint8Array.from(s, c => c.charCodeAt(0) & 0xff);
 const ascii = (b: Uint8Array): string => String.fromCharCode(...b);
-const KEY = latin1(`${KEYWORD}\0`);
+const KEY = latin1("spectrum\0");
+const PHASE_SEAL_KEY = latin1("spectrum-crc\0");
+const ID_KEY = latin1("spectrum-id\0");
+const validId = (id: string): boolean => /^(?:[0-9a-f]{16}|[0-9a-f]{64})$/.test(id);
 
-const textPayload = (meta: string): Uint8Array => {
+const textPayload = (meta: string, key = KEY): Uint8Array => {
   const body = latin1(meta);
-  const out = new Uint8Array(KEY.length + body.length);
-  out.set(KEY);
-  out.set(body, KEY.length);
+  const out = new Uint8Array(key.length + body.length);
+  out.set(key);
+  out.set(body, key.length);
   return out;
 };
+
+export function phaseSeal(width: number, height: number) {
+  const tileWidth = Math.max(32, Math.ceil(width / 16));
+  const tileHeight = Math.max(32, Math.ceil(height / 8));
+  const columns = Math.ceil(width / tileWidth);
+  const sums = new Uint32Array(columns * Math.ceil(height / tileHeight));
+
+  return {
+    tile: (x: number, y: number): number =>
+      Math.floor(y / tileHeight) * columns + Math.floor(x / tileWidth),
+    feed(y: number, pixels: Uint8Array, offset: number): void {
+      const first = Math.floor(y / tileHeight) * columns;
+      for (let col = 0; col < columns; col++) {
+        const from = offset + col * tileWidth * 6;
+        const to = offset + Math.min(width, (col + 1) * tileWidth) * 6;
+        const i = first + col;
+        sums[i] = crc32(pixels, from, to, sums[i]!);
+      }
+    },
+    text: () => Array.from(sums, value => value.toString(16).padStart(8, "0")).join(""),
+    match(text: string): Uint8Array {
+      const matches = new Uint8Array(sums.length);
+      if (text.length !== sums.length * 8 || !/^[\da-f]+$/i.test(text)) return matches;
+      for (let i = 0; i < sums.length; i++)
+        matches[i] = Number.parseInt(text.slice(i * 8, (i + 1) * 8), 16) === sums[i] ? 1 : 0;
+      return matches;
+    },
+  };
+}
 
 function ihdr(width: number, height: number, depth: number, colorType: number): Uint8Array {
   const out = new Uint8Array(13);
@@ -116,7 +159,7 @@ function stored(data: Bytes): Bytes {
   return assemble(parts);
 }
 
-async function zlib(data: Bytes): Promise<Bytes> {
+export async function zlib(data: Bytes): Promise<Bytes> {
   const Ctor = (globalThis as { CompressionStream?: typeof CompressionStream }).CompressionStream;
   if (!Ctor) return stored(data);
   const stream = new ReadableStream<Bytes>({
@@ -129,27 +172,39 @@ async function zlib(data: Bytes): Promise<Bytes> {
 }
 
 export async function indexedPng(
-  indices: Uint8Array,
+  indices: Uint8Array | ((y: number, row: Bytes) => void),
   width: number,
   height: number,
   depth: number,
   palette: Uint8Array,
   meta: string,
+  cues?: Bytes,
+  id?: string,
 ): Promise<Bytes> {
   const rowBytes = rowBytesOf(width, depth);
   const mask = (1 << depth) - 1;
   const raw = new Uint8Array((rowBytes + 1) * height);
+  const scratch = typeof indices === "function" && depth !== 8 ? new Uint8Array(width) : null;
 
   for (let y = 0; y < height; y++) {
     let at = y * (rowBytes + 1) + 1;
+    let values: Uint8Array;
+    if (typeof indices === "function") {
+      const row = scratch ?? raw.subarray(at, at + width);
+      indices(y, row);
+      if (!scratch) continue;
+      values = row;
+    } else {
+      values = indices.subarray(y * width, (y + 1) * width);
+    }
     if (depth === 8) {
-      raw.set(indices.subarray(y * width, (y + 1) * width), at);
+      raw.set(values, at);
       continue;
     }
     let acc = 0;
     let bits = 0;
     for (let x = 0; x < width; x++) {
-      acc = (acc << depth) | (indices[y * width + x]! & mask);
+      acc = (acc << depth) | (values[x]! & mask);
       bits += depth;
       while (bits >= 8) {
         bits -= 8;
@@ -165,6 +220,8 @@ export async function indexedPng(
     chunk("IHDR", ihdr(width, height, depth, 3)),
     chunk("PLTE", palette),
     chunk("tEXt", textPayload(meta)),
+    ...(id && validId(id) ? [chunk("tEXt", textPayload(id, ID_KEY))] : []),
+    ...(cues && cues.length <= MAX_CUE_BYTES ? [chunk("spHC", cues)] : []),
     chunk("IDAT", deflated),
     chunk("IEND", new Uint8Array(0)),
   ]);
@@ -190,6 +247,8 @@ export async function rgb16Png(
   height: number,
   meta: string,
   row: (y: number, data: Bytes) => void,
+  phaseText?: () => string,
+  id?: string,
 ): Promise<Blob> {
   const stride = width * 6;
   const scanline = stride + 1;
@@ -214,6 +273,7 @@ export async function rgb16Png(
     Uint8Array.from(SIGNATURE),
     chunk("IHDR", ihdr(width, height, 16, 2)),
     chunk("tEXt", textPayload(meta)),
+    ...(id && validId(id) ? [chunk("tEXt", textPayload(id, ID_KEY))] : []),
   ];
   if (typeof CompressionStream === "undefined") {
     pieces.push(chunk("IDAT", stored(new Uint8Array(await new Response(rows).arrayBuffer()))));
@@ -229,6 +289,7 @@ export async function rgb16Png(
       reader.releaseLock();
     }
   }
+  if (phaseText) pieces.push(chunk("tEXt", textPayload(phaseText(), PHASE_SEAL_KEY)));
   pieces.push(chunk("IEND", new Uint8Array(0)));
   return new Blob(pieces, { type: "image/png" });
 }
@@ -241,6 +302,9 @@ export interface PngInfo {
   interlace: number;
   plte: Uint8Array | null;
   meta: string | null;
+  phaseCrc: string | null;
+  id: string | null;
+  cues: Uint8Array | null;
   idat: Uint8Array[];
 }
 
@@ -259,11 +323,18 @@ export function inspectPng(bytes: Uint8Array): PngInfo | null {
   let ended = false;
   let idatEnded = false;
   let hasMeta = false;
+  let hasCues = false;
+  let hasId = false;
   while (at + 12 <= bytes.length) {
     const len = view.getUint32(at);
     if (at + 12 + len > bytes.length) return null;
     const type = ascii(bytes.subarray(at + 4, at + 8));
-    if (!validCrc(bytes, view, at, len)) return null;
+    const phaseSealChunk = type === "tEXt" && len >= PHASE_SEAL_KEY.length &&
+      PHASE_SEAL_KEY.every((byte, i) => bytes[at + 8 + i] === byte);
+    const idChunk = type === "tEXt" && len >= ID_KEY.length &&
+      ID_KEY.every((byte, i) => bytes[at + 8 + i] === byte);
+    const crcOk = validCrc(bytes, view, at, len);
+    if (!crcOk && type !== "spHC" && !phaseSealChunk && !idChunk) return null;
     if (first && (type !== "IHDR" || len !== 13)) return null;
     if (type === "IHDR") {
       if (info || !first || len !== 13) return null;
@@ -279,6 +350,9 @@ export function inspectPng(bytes: Uint8Array): PngInfo | null {
         interlace: bytes[at + 20]!,
         plte: null,
         meta: null,
+        phaseCrc: null,
+        id: null,
+        cues: null,
         idat: [],
       };
     } else if (type === "PLTE" && info) {
@@ -297,6 +371,20 @@ export function inspectPng(bytes: Uint8Array): PngInfo | null {
         if (!hasMeta) info.meta = text;
         else if (text !== info.meta) info.meta = null;
         hasMeta = true;
+      } else if (phaseSealChunk) {
+        const start = at + 8 + PHASE_SEAL_KEY.length;
+        const end = at + 8 + len;
+        const phaseText = crcOk && end - start <= MAX_PHASE_SEAL_BYTES ? ascii(bytes.subarray(start, end)) : "";
+        info.phaseCrc = info.phaseCrc === null || info.phaseCrc === phaseText ? phaseText : "";
+      } else if (idChunk) {
+        const text = crcOk && len <= ID_KEY.length + 64 ? ascii(bytes.subarray(at + 8 + ID_KEY.length, at + 8 + len)) : "";
+        if (!hasId) info.id = validId(text) ? text : null;
+        else if (text !== info.id) info.id = null;
+        hasId = true;
+      } else if (type === "spHC") {
+        info.cues = crcOk && !hasCues && len > 0 && len <= MAX_CUE_BYTES
+          ? bytes.subarray(at + 8, at + 8 + len) : null;
+        hasCues = true;
       }
       if (info.idat.length) idatEnded = true;
     }
@@ -306,7 +394,7 @@ export function inspectPng(bytes: Uint8Array): PngInfo | null {
   return ended ? info : null;
 }
 
-async function inflate(idat: Uint8Array[], expected: number): Promise<Bytes | null> {
+export async function inflate(idat: Uint8Array[], expected: number): Promise<Bytes | null> {
   if (typeof DecompressionStream === "undefined") return null;
   let index = 0;
   let offset = 0;

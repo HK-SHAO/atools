@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 import { RAMP } from "./palette";
-import { indexedPng, isPng, readIndexedRamp, readMeta, readRgbaPng, rgbaPng } from "./png";
+import { crc32, indexedPng, inspectPng, isPng, readIndexedRamp, readMeta, readRgbaPng, rgbaPng } from "./png";
 
 const SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 
@@ -39,6 +39,12 @@ function walk(png: Uint8Array): { type: string; ok: boolean }[] {
 }
 
 describe("png metadata chunk", () => {
+  test("computes standard CRC-32 both whole and incrementally", () => {
+    const bytes = new TextEncoder().encode("123456789");
+    expect(crc32(bytes, 0, bytes.length)).toBe(0xcbf43926);
+    expect(crc32(bytes, 3, bytes.length, crc32(bytes, 0, 3))).toBe(0xcbf43926);
+  });
+
   test("detects png", () => {
     expect(isPng(plain)).toBe(true);
     expect(isPng(Uint8Array.from([1, 2, 3, 4]))).toBe(false);
@@ -91,6 +97,20 @@ describe("png metadata chunk", () => {
 });
 
 describe("indexed ramp", () => {
+  test("a damaged optional phase-cue chunk leaves the magnitudes readable", async () => {
+    const palette = Uint8Array.from([...RAMP.subarray(0, 3), ...RAMP.subarray(255 * 3, 256 * 3)]);
+    const cues = Uint8Array.of(17, 83, 51);
+    const clean = await indexedPng(Uint8Array.of(0, 1), 2, 1, 1, palette, "meta", cues);
+    expect(inspectPng(clean)?.cues).toEqual(cues);
+    const damaged = clean.slice();
+    const offset = damaged.findIndex((v, i) => v === 115 && damaged[i + 1] === 112 &&
+      damaged[i + 2] === 72 && damaged[i + 3] === 67);
+    expect(offset).toBeGreaterThan(0);
+    damaged[offset + 4] = damaged[offset + 4]! ^ 1;
+    expect(inspectPng(damaged)?.cues).toBeNull();
+    expect((await readIndexedRamp(damaged))?.levels).toEqual(Uint8Array.of(0, 255));
+  });
+
   for (const depth of [1, 2, 4, 8]) {
     test(`round trips at bit depth ${depth}`, async () => {
       const steps = (1 << depth) - 1;

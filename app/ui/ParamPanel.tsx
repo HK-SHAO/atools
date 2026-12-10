@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../lib/i18n";
 import { BITS_OPTIONS, FINENESS, clampEncode, sourceSr, winOf, type Encode } from "../lib/params";
 import { Fold } from "./Fold";
@@ -13,6 +13,24 @@ function options(value: number, values: number[], min: number, limit: number) {
   return [...new Set([...values, value])].filter(v => v >= min && v < limit).sort((a, b) => a - b);
 }
 
+function SelectField({ label, value, onChange, children }: {
+  label: string;
+  value: number;
+  onChange: (value: number) => void;
+  children: ReactNode;
+}) {
+  return (
+    <label>
+      {label}
+      <span className="field-select">
+        <select className="field-control" value={value} onChange={e => onChange(Number(e.currentTarget.value))}>
+          {children}
+        </select>
+      </span>
+    </label>
+  );
+}
+
 interface Props {
   enc: Encode;
   srcSr: number;
@@ -22,7 +40,11 @@ interface Props {
 }
 
 function fields(enc: Encode) {
-  return { base: enc, enc, start: String(enc.start), end: enc.end === 0 ? "" : String(enc.end) };
+  return { base: enc, enc, start: String(enc.start), end: enc.end === 0 ? "" : String(enc.end), badStart: false, badEnd: false };
+}
+
+function resetBadInput(input: HTMLInputElement | null, value: string) {
+  if (input?.validity.badInput) input.value = value;
 }
 
 export function ParamPanel({ enc, srcSr, srcDuration, busy, onEnc }: Props) {
@@ -39,17 +61,28 @@ export function ParamPanel({ enc, srcSr, srcDuration, busy, onEnc }: Props) {
   const bandMin = Math.ceil((7 * rate) / winOf(draft.enc));
   const start = Number(draft.start);
   const end = draft.end === "" ? 0 : Number(draft.end);
-  const valid = Number.isFinite(start) && Number.isFinite(end) &&
-    start >= 0 && (draft.end === "" || end > 0) && end <= srcDuration && start < (end || srcDuration);
+  const invalidStart = draft.badStart || !Number.isFinite(start) || start < 0 || start >= srcDuration;
+  const invalidEnd = draft.badEnd || draft.end !== "" && (!Number.isFinite(end) || end <= 0 || end > srcDuration);
+  const invalidField = invalidStart ? "start" : invalidEnd ? "end" : start >= (end || srcDuration) ? "start" : null;
   const bandwidth = draft.enc.fmax >= bandMin && draft.enc.fmax < nyquist ? draft.enc.fmax : 0;
   const next = clampEncode({ ...draft.enc, start, end, fmax: bandwidth }, srcSr);
-  const dirty = next.mode !== enc.mode || next.sr !== enc.sr || next.bits !== enc.bits ||
+  const dirty = invalidField !== null || next.mode !== enc.mode || next.sr !== enc.sr || next.bits !== enc.bits ||
     next.fineness !== enc.fineness || next.fmax !== enc.fmax ||
     next.start !== enc.start || next.end !== enc.end;
-  const invalid = rejected === enc;
+  const invalid = rejected === enc ? invalidField : null;
   const compact = draft.enc.mode === "compact";
 
+  useLayoutEffect(() => {
+    const reset = fields(enc);
+    resetBadInput(trimStart.current, reset.start);
+    resetBadInput(trimEnd.current, reset.end);
+  }, [enc]);
+
   const update = (change: Partial<Encode>) => setEdit({ ...draft, enc: { ...draft.enc, ...change } });
+  function updateTrim(field: "start" | "end", input: HTMLInputElement) {
+    setEdit({ ...draft, [field]: input.value, [field === "start" ? "badStart" : "badEnd"]: input.validity.badInput });
+    setRejected(null);
+  }
   const focusInvalidTrim = useCallback(() => {
     pendingFocus.current?.focus();
     pendingFocus.current = null;
@@ -59,11 +92,9 @@ export function ParamPanel({ enc, srcSr, srcDuration, busy, onEnc }: Props) {
     <form className="settings card" aria-labelledby="settings-title" noValidate onSubmit={e => {
       e.preventDefault();
       if (busy) return;
-      const badStart = trimStart.current?.validity.badInput;
-      const badEnd = trimEnd.current?.validity.badInput;
-      if (badStart || badEnd || (dirty && !valid)) {
+      if (dirty && invalidField) {
         setRejected(enc);
-        pendingFocus.current = badEnd && !badStart ? trimEnd.current : trimStart.current;
+        pendingFocus.current = invalidField === "end" ? trimEnd.current : trimStart.current;
         if (advanced.current?.open) focusInvalidTrim();
         else if (advanced.current) advanced.current.open = true;
         return;
@@ -89,60 +120,45 @@ export function ParamPanel({ enc, srcSr, srcDuration, busy, onEnc }: Props) {
         </div>
         <Fold label={t("advanced")} className="more" detailsRef={advanced} onOpen={focusInvalidTrim}>
           <div className="params">
-            <label>
-              {t("sampleRate")}
-              <select value={draft.enc.sr} onChange={e => update({ sr: Number(e.currentTarget.value) })}>
-                <option value={0}>{t("rateSource")} · {frequency(src)}</option>
-                {options(draft.enc.sr, SAMPLE_RATES, SAMPLE_RATES[0]!, src).map(v => (
-                  <option key={v} value={v}>{frequency(v)}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              {t("window")}
-              <select value={draft.enc.fineness} onChange={e => update({ fineness: Number(e.currentTarget.value) as Encode["fineness"] })}>
-                {FINENESS.map((f, i) => <option key={f.win} value={i}>{f.win}</option>)}
-              </select>
-            </label>
-            {compact && (
-              <>
-                <label>
-                  {t("depth")}
-                  <select value={draft.enc.bits} onChange={e => update({ bits: Number(e.currentTarget.value) })}>
+            <SelectField label={t("sampleRate")} value={draft.enc.sr} onChange={sr => update({ sr })}>
+              <option value={0}>{t("rateSource")} · {frequency(src)}</option>
+              {options(draft.enc.sr, SAMPLE_RATES, SAMPLE_RATES[0]!, src).map(v => (
+                <option key={v} value={v}>{frequency(v)}</option>
+              ))}
+            </SelectField>
+            <SelectField label={t("window")} value={draft.enc.fineness}
+              onChange={fineness => update({ fineness: fineness as Encode["fineness"] })}>
+              {FINENESS.map((f, i) => <option key={f.win} value={i}>{f.win}</option>)}
+            </SelectField>
+            <div className="reveal compact-fields" data-expanded={compact || undefined} inert={!compact}>
+              <div>
+                <div className="field-pair">
+                  <SelectField label={t("depth")} value={draft.enc.bits} onChange={bits => update({ bits })}>
                     {BITS_OPTIONS.map(v => <option key={v} value={v}>{v}</option>)}
-                  </select>
-                </label>
-                <label>
-                  {t("band")}
-                  <select value={bandwidth}
-                    onChange={e => update({ fmax: Number(e.currentTarget.value) })}>
+                  </SelectField>
+                  <SelectField label={t("band")} value={bandwidth} onChange={fmax => update({ fmax })}>
                     <option value={0}>{t("bandFull")}</option>
                     {options(draft.enc.fmax, BAND_LIMITS, bandMin, nyquist).map(v => (
                       <option key={v} value={v}>{frequency(v)}</option>
                     ))}
-                  </select>
-                </label>
-              </>
-            )}
-            <div className="range-fields">
+                  </SelectField>
+                </div>
+              </div>
+            </div>
+            <div className="range-fields field-pair">
               <label>
                 {t("rangeFromAria")}
-                <input ref={trimStart} type="number" inputMode="decimal" min={0} max={srcDuration} step="any"
-                  value={draft.start} aria-invalid={invalid || undefined} aria-describedby={invalid ? "trim-error" : undefined}
-                  onChange={e => {
-                    setEdit({ ...draft, start: e.currentTarget.value });
-                    setRejected(null);
-                  }} />
+                <input ref={trimStart} className="field-control" type="number" inputMode="decimal" min={0} max={srcDuration} step="any"
+                  value={draft.start} placeholder="0" aria-invalid={invalid === "start" || undefined}
+                  aria-describedby={invalid === "start" ? "trim-error" : undefined}
+                  onInput={e => updateTrim("start", e.currentTarget)} />
               </label>
               <label>
                 {t("rangeToAria")}
-                <input ref={trimEnd} type="number" inputMode="decimal" min={0} max={srcDuration} step="any"
+                <input ref={trimEnd} className="field-control" type="number" inputMode="decimal" min={0} max={srcDuration} step="any"
                   value={draft.end} placeholder={String(Number(srcDuration.toFixed(3)))}
-                  aria-invalid={invalid || undefined} aria-describedby={invalid ? "trim-error" : undefined}
-                  onChange={e => {
-                    setEdit({ ...draft, end: e.currentTarget.value });
-                    setRejected(null);
-                  }} />
+                  aria-invalid={invalid === "end" || undefined} aria-describedby={invalid === "end" ? "trim-error" : undefined}
+                  onInput={e => updateTrim("end", e.currentTarget)} />
               </label>
             </div>
           </div>
@@ -155,7 +171,10 @@ export function ParamPanel({ enc, srcSr, srcDuration, busy, onEnc }: Props) {
         <button type="submit" className="act" aria-disabled={busy || !dirty}>{t("apply")}</button>
         <button type="button" className="act quiet" aria-disabled={busy || !dirty} onClick={() => {
           if (busy || !dirty) return;
-          setEdit(fields(enc));
+          const reset = fields(enc);
+          resetBadInput(trimStart.current, reset.start);
+          resetBadInput(trimEnd.current, reset.end);
+          setEdit(reset);
           setRejected(null);
         }}>{t("discardChanges")}</button>
       </div>

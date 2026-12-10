@@ -63,10 +63,8 @@ scope.addEventListener("fetch", event => {
 
   const url = new URL(request.url);
   if (url.origin !== base.origin) return;
-  if (request.mode === "navigate") {
-    if (url.pathname === base.pathname || url.pathname === index.pathname) {
-      event.respondWith(navigate(request));
-    }
+  if (request.mode === "navigate" && (url.pathname === base.pathname || url.pathname === index.pathname)) {
+    event.respondWith(navigate(request));
   } else if (shell.has(request.url)) {
     event.respondWith(cached(request).then(hit => hit ?? fetch(request)));
   }

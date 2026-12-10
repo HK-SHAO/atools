@@ -10,16 +10,17 @@ export interface Band {
 interface RtisiOptions {
   iters?: number;
   warm?: Float64Array | null;
-  seed?: { anchor?: PhaseAnchor | null };
+  seed?: { anchor?: PhaseAnchor | null; cues?: Uint8Array };
   budget?: number;
   band?: Band | null;
   tick?: (m: number, frames: number) => Promise<void> | void;
 }
 
 const PART = { mag: 0, warm: 1, y: 2, band: 4 } as const;
-const LEVELS = { band: 0, magnitude: 1 } as const;
-const FLAGS = { band: 1, indexed: 2, separateBand: 4 } as const;
+const LEVELS = { band: 0, magnitude: 1, cues: 2 } as const;
+const FLAGS = { band: 1, indexed: 2, separateBand: 4, cues: 8 } as const;
 const LUT_SIZE = 256;
+const CUE_BYTES_PER_FRAME = 6;
 
 export async function rtisiLa(
   mag: Float64Array | { levels: Uint8Array; lut: Float64Array },
@@ -41,9 +42,12 @@ export async function rtisiLa(
   if (band && (band.levels.length < fb || band.lo.length < LUT_SIZE || band.hi.length < LUT_SIZE))
     throw new Error("Incomplete RTISI band");
   if (opts.warm && opts.warm.length < fb) throw new Error(`Phase seed too short: ${opts.warm.length} < ${fb}`);
+  const cues = opts.seed?.cues;
+  if (cues && cues.length !== frames * CUE_BYTES_PER_FRAME)
+    throw new Error("Invalid RTISI phase cue length");
   const separateBand = indexed && band !== null && band.levels !== mag.levels;
   const flags = (band ? FLAGS.band : 0) | (indexed ? FLAGS.indexed : 0) |
-    (separateBand ? FLAGS.separateBand : 0);
+    (separateBand ? FLAGS.separateBand : 0) | (cues ? FLAGS.cues : 0);
 
   const h = k.dsp_rtisi_open(
     frames,
@@ -67,6 +71,7 @@ export async function rtisiLa(
     } else {
       view(PART.mag, fb).set(mag.subarray(0, fb));
     }
+    if (cues) jobBytes(dsp, h, k.dsp_rtisi_levels(h, LEVELS.cues), cues.length).set(cues);
     if (opts.warm) view(PART.warm, fb).set(opts.warm.subarray(0, fb));
     if (opts.seed) {
       if (k.dsp_rtisi_seed(h, TUNE.gamma, TUNE.tol[0], TUNE.tol[1]) !== 1)

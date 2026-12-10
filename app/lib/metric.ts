@@ -6,6 +6,10 @@ const MAX_LAG = 2048;
 const METRIC_WINDOW = 1024;
 const METRIC_HOP = 256;
 
+function correlation(dot: number, a: number, b: number): number {
+  return a > 0 && b > 0 ? dot / (Math.sqrt(a) * Math.sqrt(b)) : 0;
+}
+
 function compareAt(a: Samples, b: Samples, n: number, lag: number): { corr: number; snr: number } {
   let sa = 0;
   let sb = 0;
@@ -22,7 +26,7 @@ function compareAt(a: Samples, b: Samples, n: number, lag: number): { corr: numb
     se += d * d;
   }
   return {
-    corr: sab / Math.sqrt(Math.max(sa * sb, 1e-30)),
+    corr: correlation(sab, sa, sb),
     snr: 10 * Math.log10(Math.max(sa, 1e-30) / Math.max(se, 1e-30)),
   };
 }
@@ -80,13 +84,19 @@ function cross(a: Samples, b: Samples, n: number, span: number): Float64Array {
   }
 }
 
-export function align(a: Samples, b: Samples, span: number): { corr: number; snr: number } {
+function betterLag(corr: number, lag: number, best: number, bestLag: number): boolean {
+  return corr > best + 1e-12 || (Math.abs(corr - best) <= 1e-12 && Math.abs(lag) < Math.abs(bestLag));
+}
+
+export function align(a: Samples, b: Samples, span: number): { corr: number; snr: number; lag: number } {
   const n = Math.min(a.length, b.length);
-  if (span * 2 >= n || span > MAX_LAG || n * span < 100_000) {
-    let best = { corr: -Infinity, snr: 0 };
+  span = Math.min(MAX_LAG, Math.max(0, n - 2), Math.max(0, Math.floor(span) || 0));
+  if (span === 0) return { ...compareAt(a, b, n, 0), lag: 0 };
+  if (span * 2 >= n || n * span < 100_000) {
+    let best = { corr: -Infinity, snr: 0, lag: 0 };
     for (let lag = -span; lag <= span; lag++) {
       const candidate = compareAt(a, b, n, lag);
-      if (candidate.corr > best.corr) best = candidate;
+      if (betterLag(candidate.corr, lag, best.corr, best.lag)) best = { ...candidate, lag };
     }
     return best;
   }
@@ -103,13 +113,13 @@ export function align(a: Samples, b: Samples, span: number): { corr: number; snr
     const sa = pa.middle + pa.left[left]! + pa.right[right]!;
     const sb = pb.middle + pb.left[right]! + pb.right[left]!;
     const dot = lag < 0 ? negative[-lag]! : positive[lag]!;
-    const corr = dot / Math.sqrt(Math.max(sa * sb, 1e-30));
-    if (corr > approximate) {
+    const corr = correlation(dot, sa, sb);
+    if (betterLag(corr, lag, approximate, bestLag)) {
       approximate = corr;
       bestLag = lag;
     }
   }
-  return compareAt(a, b, n, bestLag);
+  return { ...compareAt(a, b, n, bestLag), lag: bestLag };
 }
 
 export function magnitudes(x: Samples, win: number, hop: number): Float64Array {
@@ -223,7 +233,7 @@ export function envelopeCorr(
   winMs = 25,
   hopMs = 10,
 ): number {
-  const win = Math.max(64, 2 ** Math.round(Math.log2((sr * winMs) / 1000)));
+  const win = Math.min(4096, Math.max(256, 2 ** Math.round(Math.log2((sr * winMs) / 1000))));
   const hop = Math.max(1, Math.round((sr * hopMs) / 1000));
   const bands = barkBands(sr, win / 2 + 1);
   const a = bandEnergy(ref, win, hop, bands);
@@ -251,7 +261,7 @@ export function envelopeCorr(
       da += x * x;
       db += y * y;
     }
-    sum += num / Math.sqrt(Math.max(da * db, 1e-30));
+    sum += correlation(num, da, db);
   }
   return sum / bands.length;
 }
@@ -294,6 +304,6 @@ export interface Metrics {
 
 export function compare(ref: Samples, got: Samples, aligned = true): Metrics {
   const n = Math.min(ref.length, got.length);
-  const a = aligned ? align(ref, got, Math.min(MAX_LAG, Math.floor(n / 4) || 1)) : compareAt(ref, got, n, 0);
-  return { ...a, ...spectralDistance(ref, got, n) };
+  const { corr, snr } = aligned ? align(ref, got, Math.floor(n / 4)) : compareAt(ref, got, n, 0);
+  return { corr, snr, ...spectralDistance(ref, got, n) };
 }

@@ -3,7 +3,7 @@ import { expect, type Page } from "@playwright/test";
 import { L, openDemo, test, timeline } from "./browser.ts";
 
 function watchPlayback(delayResume: boolean) {
-  const stats = { starts: 0, connected: 0, peak: 0, contexts: 0, waiting: false };
+  const stats = { starts: 0, connected: 0, peak: 0, contexts: 0, waiting: false, startRatio: 0 };
   Reflect.set(window, "playbackStats", stats);
   const Context = window.AudioContext;
   window.AudioContext = class extends Context {
@@ -48,6 +48,7 @@ function watchPlayback(delayResume: boolean) {
       let active = false;
       source.start = (...args) => {
         start(...args);
+        stats.startRatio = (args[1] ?? 0) / (source.buffer?.duration ?? 1);
         active = true;
         stats.starts++;
         stats.connected++;
@@ -69,12 +70,14 @@ const stats = (page: Page) => page.evaluate(() => Reflect.get(window, "playbackS
   peak: number;
   contexts: number;
   waiting: boolean;
+  startRatio: number;
 });
 
 test("seeks by mouse and keyboard without starting a paused track", async ({ page, site }) => {
   await page.addInitScript(watchPlayback, false);
   await openDemo(page, site.url);
   const track = timeline(page);
+  const marker = page.locator(".spec-head");
   const play = page.getByRole("button", { name: L.play, exact: true });
   const pause = page.getByRole("button", { name: L.pause, exact: true });
 
@@ -82,6 +85,7 @@ test("seeks by mouse and keyboard without starting a paused track", async ({ pag
   const middle = box.y + box.height / 2;
   await page.mouse.click(box.x + box.width / 3, middle, { button: "right" });
   await expect(track).toHaveValue("0");
+  await expect(marker).toHaveCSS("opacity", "0");
 
   await track.focus();
   await page.mouse.move(box.x + box.width / 8, middle);
@@ -92,8 +96,30 @@ test("seeks by mouse and keyboard without starting a paused track", async ({ pag
   await page.mouse.up();
   await expect(track).toHaveValue("0");
 
+  await page.mouse.move(box.x + box.width * 0.4, middle);
+  await page.mouse.down();
+  await expect(track).not.toHaveValue("0");
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+  await page.mouse.up();
+  await expect(track).toHaveValue("0");
+
   await page.mouse.click(box.x + box.width / 3, middle);
   await expect.poll(async () => Number(await track.inputValue())).toBeGreaterThan(25);
+  await expect(marker).toHaveCSS("mix-blend-mode", "difference");
+  await expect(marker).toHaveCSS("opacity", "1");
+  const line = (await marker.boundingBox())!;
+  expect(Math.abs(line.x + line.width / 2 - (box.x + box.width / 3))).toBeLessThan(1);
+
+  await page.mouse.move(line.x + line.width / 2, middle);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.6, middle, { steps: 8 });
+  await expect(track).toHaveValue("60");
+  await page.getByRole("button", { name: L.pickFile }).focus();
+  await expect(track).toHaveValue("60");
+  await page.mouse.up();
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(track).toHaveValue("60");
+
   await expect(play).toBeVisible();
   expect(await stats(page)).toMatchObject({ starts: 0, contexts: 0 });
 
@@ -107,18 +133,83 @@ test("seeks by mouse and keyboard without starting a paused track", async ({ pag
 
   await play.press("Space");
   await expect(pause).toBeVisible();
-  await expect.poll(() => stats(page)).toMatchObject({ connected: 1 });
-  await track.click();
+  await expect.poll(() => stats(page)).toMatchObject({ starts: 1, connected: 1 });
+  const playingBox = (await track.boundingBox())!;
+  await page.mouse.move(playingBox.x + playingBox.width * 0.25, playingBox.y + playingBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(playingBox.x + playingBox.width * 0.65, playingBox.y - 10, { steps: 8 });
+  await page.mouse.up();
   await expect(pause).toBeVisible();
-  await expect.poll(() => stats(page)).toMatchObject({ connected: 1, peak: 1 });
+  await expect.poll(() => stats(page)).toMatchObject({ starts: 2, connected: 1, peak: 1 });
+  expect((await stats(page)).startRatio).toBeCloseTo(0.65, 2);
   await track.press("End");
   await expect(track).toHaveValue("100");
+  await expect(marker).toHaveCSS("opacity", "0");
   await expect(play).toBeVisible();
   await expect.poll(() => stats(page)).toMatchObject({ connected: 0 });
 
   await page.getByRole("button", { name: L.clear, exact: true }).click();
   await expect(track).toBeHidden();
   await expect.poll(() => stats(page)).toMatchObject({ connected: 0, contexts: 0 });
+});
+
+test("commits a fast drag even when capture or release coordinates are lost", async ({ page, site }) => {
+  await openDemo(page, site.url);
+  const track = timeline(page);
+  const surface = page.locator(".spec");
+  await surface.scrollIntoViewIfNeeded();
+  await surface.evaluate(element => {
+    element.addEventListener("pointerdown", event => Reflect.set(element, "pointerId", (event as PointerEvent).pointerId));
+  });
+  const box = (await surface.boundingBox())!;
+  const x = (ratio: number) => box.x + box.width * ratio;
+  const y = box.y + box.height / 2;
+
+  await page.mouse.click(x(0.2), y);
+  await expect(track).toHaveValue("20");
+  await page.mouse.down();
+  await page.mouse.move(x(0.55), y);
+  await surface.evaluate(element => {
+    const id = Number(Reflect.get(element, "pointerId"));
+    if (!element.hasPointerCapture(id)) throw new Error("Expected active pointer capture");
+    element.releasePointerCapture(id);
+  });
+  await page.mouse.move(x(0.75), box.y - 8);
+  await page.mouse.up();
+  await expect(track).toHaveValue("75");
+
+  await page.mouse.move(x(0.75), y);
+  await page.mouse.down();
+  await surface.evaluate((element, { initial, positions, y }) => {
+    const pointer = { pointerId: Number(Reflect.get(element, "pointerId")), pointerType: "mouse", isPrimary: true, bubbles: true, clientY: y };
+    for (const clientX of positions) {
+      element.dispatchEvent(new PointerEvent("pointermove", { ...pointer, buttons: 1, clientX }));
+    }
+    element.dispatchEvent(new PointerEvent("pointerup", { ...pointer, buttons: 0, clientX: initial }));
+  }, { initial: x(0.75), positions: [x(0.22), x(0.27), x(0.24)], y });
+  await page.mouse.up();
+  await expect(track).toHaveValue("24");
+
+  await page.evaluate(() => {
+    window.addEventListener("pointerup", event => event.stopImmediatePropagation(), { capture: true, once: true });
+  });
+  await page.mouse.move(x(0.24), y);
+  await page.mouse.down();
+  await page.mouse.move(x(0.63), y);
+  await page.mouse.up();
+  await expect(track).toHaveValue("63");
+
+  await page.evaluate(() => {
+    for (const type of ["pointerup", "mouseup"]) {
+      window.addEventListener(type, event => event.stopImmediatePropagation(), { capture: true, once: true });
+    }
+  });
+  await page.mouse.down();
+  await page.mouse.move(x(0.44), y);
+  await page.mouse.up();
+  await page.mouse.move(x(0.9), y);
+  await expect(track).toHaveValue("44");
+  await expect(page.getByRole("button", { name: L.play, exact: true })).toBeVisible();
 });
 
 test("drops a pending play on clear and disconnects the next track at its natural end", async ({ page, site }) => {
@@ -146,6 +237,7 @@ test("drops a pending play on clear and disconnects the next track at its natura
   await expect.poll(() => stats(page)).toMatchObject({ starts: 1, connected: 1 });
   await expect(play).toBeVisible();
   await expect(track).toHaveValue("100");
+  await expect(page.locator(".spec-head")).toHaveCSS("opacity", "0");
   await expect.poll(() => stats(page)).toMatchObject({ starts: 1, connected: 0, peak: 1 });
   await clear.click();
   await expect.poll(() => stats(page)).toMatchObject({ connected: 0, contexts: 0 });

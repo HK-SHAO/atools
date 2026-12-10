@@ -58,12 +58,12 @@ fn pk_sr(p : Int32) -> Int32 {
 
 ///|
 fn pk_win(p : Int32) -> Int32 {
-  stub_wins.unsafe_get((p >> 20) & 3)
+  stub_wins.unsafe_get((p >> 20) & 7)
 }
 
 ///|
 fn pk_exact(p : Int32) -> Bool {
-  ((p >> 22) & 1) == 1
+  ((p >> 23) & 1) == 1
 }
 
 ///|
@@ -204,10 +204,33 @@ test "white box: row count and both ladders answer via the exported surface, out
   assert_eq(stub_sr_at(stub_sr.length()), 0)
   assert_eq(stub_win_at(0), 256)
   assert_eq(stub_win_at(3), 2048)
-  assert_eq(stub_win_at(4), 0)
+  assert_eq(stub_win_at(4), 4096)
+  assert_eq(stub_win_at(5), 0)
   assert_eq(stub_win_at(-1), 0)
   assert_true(stub_sr.length() <= 16)
-  assert_true(stub_wins.length() <= 4)
+  assert_true(stub_wins.length() <= 8)
+}
+
+///|
+test "inset packet recovers a single frame and a 4096-sample window from either side" {
+  let width = 320
+  let h = job_open(0, width)
+  assert_true(h > 0)
+  assert_eq(stub_inset_luma(h, width, 1, 48000, 4096), 1)
+  let bytes = job_b(h)
+  for start in [0, width / 2] {
+    let profile = FixedArray::make(width / 2, 0.0)
+    for x = 0; x < width / 2; x = x + 1 {
+      profile.unsafe_set(x, bytes.unsafe_get(start + x).to_double())
+    }
+    let packed = decode(profile)
+    assert_eq(pk_width(packed), 1)
+    assert_eq(pk_sr(packed), 48000)
+    assert_eq(pk_win(packed), 4096)
+    assert_false(pk_exact(packed))
+    assert_eq(packed >> 24, 1)
+  }
+  job_close(h)
 }
 
 ///|

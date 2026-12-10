@@ -59,18 +59,21 @@ export function App() {
             <section className="welcome card" aria-labelledby="welcome-title">
               <h2 id="welcome-title">{t("dropLead")}</h2>
               <p>{t("dropPrivacy")}</p>
-              {!stage && (
-                <button type="button" className="act" onClick={() => {
-                  openButton.current?.focus();
-                  void studio.demo();
-                }}>
-                  {t("demo")}
-                </button>
-              )}
+              <button type="button" className="act" disabled={!!stage} onClick={() => {
+                openButton.current?.focus();
+                void studio.demo();
+              }}>
+                {t("demo")}
+              </button>
             </section>
           )}
         </main>
 
+        <footer className="site-foot">
+          <a href={`${import.meta.env.BASE_URL}skills/spectrum/SKILL.md`} target="_blank" rel="noopener">
+            {t("agentSkill")}
+          </a>
+        </footer>
       </div>
     </div>
   );

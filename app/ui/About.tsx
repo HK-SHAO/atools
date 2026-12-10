@@ -19,7 +19,6 @@ export function About() {
       <dialog ref={dialog} className="about" aria-labelledby="about-title">
         <h2 id="about-title">{t("about")}</h2>
         <p>{t("aboutSummary")}</p>
-        <p>{t("aboutModes")}</p>
         <p className="muted">
           {t("credit", { name: CREDIT_NAME })}{" "}
           <a href={CREDIT_AUTHOR.url} target="_blank" rel="noreferrer">{CREDIT_AUTHOR.name}</a>

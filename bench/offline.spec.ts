@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { expect } from "@playwright/test";
 import { L, openDemo, test } from "./browser.ts";
 
@@ -22,6 +23,15 @@ for (const mount of ["/", "/tools/spectrum/"]) {
       await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
       await expect.poll(() => page.evaluate(() => caches.keys())).toEqual(expect.arrayContaining([unrelated, "other-app"]));
       expect(await page.evaluate(() => caches.keys())).not.toContain(`${prefix}stale`);
+
+      const skillURL = new URL("skills/spectrum/SKILL.md", site.url).href;
+      const skillSource = await readFile(new URL("../app/public/skills/spectrum/SKILL.md", import.meta.url), "utf8");
+      const skillResponse = await page.request.get(skillURL);
+      expect(skillResponse.ok()).toBe(true);
+      expect(skillResponse.headers()["content-type"]).toContain("text/markdown");
+      expect(await skillResponse.text()).toBe(skillSource);
+      expect(await page.locator('link[rel="help"]').evaluate((link: HTMLLinkElement) => link.href)).toBe(skillURL);
+      await expect(page.getByRole("link", { name: L.agentSkill, exact: true })).toBeVisible();
 
       const manifest = await page.locator('link[rel="manifest"]').evaluate(async (link: HTMLLinkElement) => {
         const response = await fetch(link.href);
@@ -100,6 +110,14 @@ for (const mount of ["/", "/tools/spectrum/"]) {
       await openDemo(next, site.url);
       await expect(next.locator('meta[name="release"]')).toHaveAttribute("content", "next");
       expect(await next.evaluate(() => caches.keys())).not.toContain(current);
+
+      const skillPopup = next.waitForEvent("popup");
+      await next.getByRole("link", { name: L.agentSkill, exact: true }).click();
+      const skillPage = await skillPopup;
+      await expect(skillPage).toHaveURL(skillURL);
+      expect(await skillPage.locator("body").textContent()).toContain(skillSource.trimEnd());
+      await skillPage.close();
+      await expect(next.getByRole("button", { name: L.saveImage })).toBeEnabled();
       expect([...external]).toEqual([]);
     });
   });

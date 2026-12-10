@@ -1,5 +1,14 @@
-import { t } from "../lib/i18n";
+import { useLayoutEffect, useRef, useState } from "react";
+import { t, type Key } from "../lib/i18n";
 import type { Stage } from "./useStudio";
+
+type Kind = NonNullable<Stage>["kind"];
+const STAGE_LABEL: Record<Kind, Key> = {
+  open: "stageRead",
+  convert: "stageConvert",
+  restore: "stageRestore",
+  refine: "stageRefine",
+};
 
 interface Props {
   stage: Stage;
@@ -9,16 +18,30 @@ interface Props {
 }
 
 export function StatusNote({ stage, error, name, onCancel }: Props) {
-  const label = stage?.label ?? (name && !error ? t("ready", { name }) : "");
+  const [lastKind, setLastKind] = useState<Kind | null>(null);
+  const progress = useRef<HTMLProgressElement>(null);
+  const kind = stage?.kind ?? lastKind;
+  if (kind !== lastKind) setLastKind(kind);
+  const label = kind ? t(STAGE_LABEL[kind]) : "";
+  const value = stage?.value;
+  const announcement = stage ? label : kind === "open" && name && !error ? t("ready", { name }) : "";
+
+  useLayoutEffect(() => {
+    const bar = progress.current;
+    if (!bar || value === undefined) return;
+    if (value === null) bar.removeAttribute("value");
+    else bar.value = value;
+  }, [value]);
+
   return (
     <>
-      <span className="sr-only" role="status">{label}</span>
-      <div className="operation-dock" data-active={stage ? "" : undefined} inert={!stage} aria-hidden={!stage || undefined}>
+      <span className="sr-only" role="status">{announcement}</span>
+      <div className="reveal" data-expanded={!!stage || undefined} inert={!stage}>
         <div>
           <div className="operation card">
             <div className="operation-state">
               <span aria-hidden="true">{label}</span>
-              <progress aria-label={stage?.label} max={1} value={stage?.value ?? undefined} />
+              <progress ref={progress} aria-label={label} max={1} />
             </div>
             <button type="button" className="act" onClick={onCancel}>{t("cancel")}</button>
           </div>

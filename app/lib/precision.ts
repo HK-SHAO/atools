@@ -8,6 +8,7 @@ const POWER_FLOOR = 10 ** (MIN_DB / 10);
 export interface Precision {
   low: Uint8Array<ArrayBuffer>;
   angle: Uint16Array<ArrayBuffer>;
+  valid?: Uint8Array<ArrayBuffer>;
 }
 
 export function magnitudeCode(power: number): number {

@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect, type Page } from "@playwright/test";
+import { signatureTicketOffset } from "../app/lib/export-signature.ts";
+import { inspectPng } from "../app/lib/png.ts";
 import { L, openDemo, test, timeline } from "./browser.ts";
 
 const fixture = (name: string) => resolve(import.meta.dirname, "../fixtures", name);
@@ -12,24 +14,27 @@ const webp = Buffer.from(
   "base64",
 );
 
-async function dropImage(page: Page, png: Buffer, name: string, lossy = false): Promise<void> {
-  await page.locator(".app").evaluate(async (app, { base64, name, lossy }) => {
+async function dropImage(page: Page, png: Buffer, name: string, edit?: "jpeg" | { left: number; height: number }): Promise<void> {
+  await page.locator(".app").evaluate(async (app, { base64, name, edit }) => {
     let blob = new Blob([Uint8Array.from(atob(base64), byte => byte.charCodeAt(0))], { type: "image/png" });
-    if (lossy) {
+    if (edit) {
       const bitmap = await createImageBitmap(blob);
       const canvas = document.createElement("canvas");
-      canvas.width = Math.round(bitmap.width * 0.7);
-      canvas.height = Math.round(bitmap.height * 0.7);
-      canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const lossy = edit === "jpeg";
+      canvas.width = lossy ? Math.round(bitmap.width * 0.7) : bitmap.width - edit.left;
+      canvas.height = lossy ? Math.round(bitmap.height * 0.7) : edit.height;
+      const ctx = canvas.getContext("2d")!;
+      if (lossy) ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      else ctx.drawImage(bitmap, -edit.left, 0);
       bitmap.close();
       blob = await new Promise<Blob>((done, reject) => canvas.toBlob(
-        next => next ? done(next) : reject(new Error("JPEG encoding failed")), "image/jpeg", 0.08,
+        next => next ? done(next) : reject(new Error("Canvas encoding failed")), lossy ? "image/jpeg" : "image/png", 0.08,
       ));
     }
     const dataTransfer = new DataTransfer();
     dataTransfer.items.add(new File([blob], name, { type: blob.type }));
     app.dispatchEvent(new DragEvent("drop", { dataTransfer, bubbles: true, cancelable: true }));
-  }, { base64: png.toString("base64"), name, lossy });
+  }, { base64: png.toString("base64"), name, edit });
 }
 
 async function download(page: Page, name: string) {
@@ -43,12 +48,6 @@ async function preservePhase(page: Page) {
   await page.getByRole("radio", { name: L.exact }).press("Space");
   await button(page, L.apply).click();
   await expect(page.locator(".facts")).toContainText(L.storeExact);
-}
-
-async function downloadAudio(page: Page) {
-  const prepare = button(page, L.prepareAudio);
-  if (await prepare.isVisible()) await prepare.click();
-  return download(page, L.saveAudio);
 }
 
 test("verifies Compact and Exact output and rebuilds phase", async ({ page, site }) => {
@@ -86,16 +85,28 @@ test("verifies Compact and Exact output and rebuilds phase", async ({ page, site
   await expect.poll(() => page.evaluate(() => Reflect.get(window, "firstAudit")))
     .toEqual({ held: true, cancelled: true });
   await quality.click();
-  await verify.click();
+  await expect(page.locator(".quality .fold-body")).not.toHaveAttribute("inert", "");
+  await verify.press("Enter");
   await expect(page.getByText(L.lossLsd, { exact: true })).toBeVisible();
   await expect(page.getByText(L.caseLossy, { exact: true })).toBeVisible();
   await expect(page.getByText(L.caseHalf, { exact: true })).toBeVisible();
-  await rebuild.click();
+  const verified = button(page, L.selfCheck);
+  await expect(verified).toBeVisible();
+  await expect(verified).toBeDisabled();
+  await expect(verified).toBeFocused();
+  await rebuild.press("Enter");
+  const refined = button(page, L.hintRefined);
+  await expect(refined).toBeVisible();
+  await expect(refined).toBeDisabled();
+  await expect(refined).toBeFocused();
+  await expect(page.getByText(L.hintRefined, { exact: true })).toHaveCount(1);
   await expect(button(page, L.saveAudio)).toBeEnabled();
 
   await preservePhase(page);
+  await expect(rebuild).toBeVisible();
+  await expect(rebuild).toBeDisabled();
   await verify.click();
-  await expect(page.getByText(L.selfCheck, { exact: true })).toBeVisible();
+  await expect(verified).toBeDisabled();
 });
 
 test("downloads Exact PNG and WAV and converts PNG, JPEG, and WebP", async ({ page, site }) => {
@@ -105,19 +116,23 @@ test("downloads Exact PNG and WAV and converts PNG, JPEG, and WebP", async ({ pa
   await preservePhase(page);
 
   const png = await download(page, L.saveImage);
-  expect(png.name).toMatch(/\.png$/);
+  expect(png.name).toMatch(/_M2\.png$/);
   expect([...png.bytes.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
   expect(png.bytes[24]).toBe(16);
+  expect(inspectPng(png.bytes)?.id).toMatch(/^[a-f0-9]{64}$/);
+  const original = await download(page, L.saveAudio);
   await dropImage(page, png.bytes, png.name);
-  await expect(page.getByText(L.readExact, { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: png.name })).toBeVisible();
   await expect(button(page, L.saveImage)).toBeHidden();
   await expect(button(page, L.verify)).toBeHidden();
+  await expect(button(page, L.rebuildPhase)).toBeDisabled();
   await expect(page.getByRole("radio", { name: L.exact })).toBeHidden();
-  const audio = await downloadAudio(page);
+  const audio = await download(page, L.saveAudio);
   expect(audio.name).toBe(png.name.replace(/\.png$/i, ".wav"));
   expect(audio.bytes.toString("ascii", 0, 4)).toBe("RIFF");
   expect(audio.bytes.toString("ascii", 8, 12)).toBe("WAVE");
   expect(audio.bytes.readUInt16LE(34)).toBe(24);
+  expect(audio.bytes.equals(original.bytes)).toBe(true);
   const samples = await page.evaluate(async body => {
     const bytes = Uint8Array.from(atob(body), character => character.charCodeAt(0));
     const rate = new DataView(bytes.buffer).getUint32(24, true);
@@ -126,17 +141,56 @@ test("downloads Exact PNG and WAV and converts PNG, JPEG, and WebP", async ({ pa
   expect(samples).toBe(audio.bytes.readUInt32LE(40) / 3);
 
   const jpeg = png.name.replace(/\.png$/, ".jpg");
-  await dropImage(page, png.bytes, jpeg, true);
+  await dropImage(page, png.bytes, jpeg, "jpeg");
   await expect(page.getByText(jpeg, { exact: true })).toBeVisible();
-  await expect(button(page, L.prepareAudio)).toBeEnabled();
+  await expect(button(page, L.saveAudio)).toBeEnabled();
+  const restored = await download(page, L.saveAudio);
+  expect(restored.bytes.readUInt32LE(24)).toBe(audio.bytes.readUInt32LE(24));
+  expect(restored.bytes.readUInt32LE(40)).toBe(audio.bytes.readUInt32LE(40));
 
   await picker(page).setInputFiles({ name: "gradient.webp", mimeType: "image/webp", buffer: webp });
   await expect(page.getByRole("heading", { name: "gradient.webp" })).toBeVisible();
-  await expect(button(page, L.prepareAudio)).toBeEnabled();
-  const gradient = await downloadAudio(page);
+  await expect(button(page, L.rebuildPhase)).toBeVisible();
+  await expect(page.locator("details.quality")).toBeHidden();
+  const gradient = await download(page, L.saveAudio);
   expect(gradient.name).toBe("gradient.wav");
   expect(gradient.bytes.toString("ascii", 8, 12)).toBe("WAVE");
   expect(errors).toEqual([]);
+});
+
+test("branded Compact PNG preserves PCM on rename and recovers geometry after edits", async ({ page, site }) => {
+  await page.goto(site.url);
+  await picker(page).setInputFiles(fixture("tone.wav"));
+  await expect(timeline(page)).toBeVisible();
+  const png = await download(page, L.saveImage);
+  expect(png.name).toMatch(/_M2\.png$/);
+  const info = inspectPng(png.bytes);
+  expect(info?.id).toMatch(/^[a-f0-9]{64}$/);
+  expect(info?.colorType).toBe(3);
+  expect(info?.width).toBeGreaterThanOrEqual(320);
+
+  const before = await download(page, L.saveAudio);
+  await dropImage(page, png.bytes, "renamed.png");
+  await expect(page.getByRole("heading", { name: "renamed.png" })).toBeVisible();
+  const after = await download(page, L.saveAudio);
+  expect(after.bytes.equals(before.bytes)).toBe(true);
+
+  const jpeg = png.name.replace(/\.png$/, ".jpg");
+  await dropImage(page, png.bytes, jpeg, "jpeg");
+  await expect(page.getByRole("heading", { name: jpeg })).toBeVisible();
+  const resized = await download(page, L.saveAudio);
+  expect(resized.bytes.readUInt32LE(24)).toBe(before.bytes.readUInt32LE(24));
+  expect(resized.bytes.readUInt32LE(40)).toBe(before.bytes.readUInt32LE(40));
+
+  const [, rate, , hop, frames, bins] = JSON.parse(info!.meta!) as number[];
+  await dropImage(page, png.bytes, "cropped.png", {
+    left: Math.floor(info!.width / 2),
+    height: bins! + signatureTicketOffset(info!.width) + 8,
+  });
+  await expect(page.getByRole("heading", { name: "cropped.png" })).toBeVisible();
+  const cropped = await download(page, L.saveAudio);
+  expect(cropped.bytes.readUInt32LE(24)).toBe(rate);
+  expect(cropped.bytes.readUInt32LE(40) / 3).toBe(frames! * hop!);
 });
 
 test("advanced settings animate in both directions and exclude closed controls from focus", async ({ page, site }) => {
@@ -177,6 +231,19 @@ test("advanced settings animate in both directions and exclude closed controls f
   expect(Math.abs(geometry.afterReverse - geometry.beforeReverse) / (geometry.open - geometry.closed)).toBeLessThan(0.04);
   expect(geometry.reopened).toBeCloseTo(geometry.open, 0);
 
+  const fields = details.locator(".compact-fields");
+  const depth = page.getByRole("combobox", { name: L.depth });
+  await expect(depth).toBeVisible();
+  const height = await fields.evaluate(el => el.getBoundingClientRect().height);
+  await page.getByRole("radio", { name: L.exact }).press("Space");
+  await expect(fields).toHaveAttribute("inert", "");
+  await expect.poll(async () => {
+    const current = await fields.evaluate(el => el.getBoundingClientRect().height);
+    return current > 4 && current < height - 4;
+  }).toBe(true);
+  await expect(depth).toBeHidden();
+  await expect.poll(() => fields.evaluate(el => el.getBoundingClientRect().height)).toBe(0);
+
   await summary.press("Space");
   await expect(rate).toBeHidden();
   await expect(details.locator(".fold-body")).toHaveAttribute("inert", "");
@@ -193,6 +260,10 @@ test("reduced motion opens settings instantly and an invalid trim restores focus
   await expect(input).toBeVisible();
   const timing = await details.evaluate(el => getComputedStyle(el, "::details-content").transitionDuration);
   expect(timing.split(", ").every(value => value === "0s")).toBe(true);
+  await page.getByRole("radio", { name: L.exact }).press("Space");
+  const fields = details.locator(".compact-fields");
+  expect(await fields.evaluate(el => el.getBoundingClientRect().height)).toBe(0);
+  await expect(fields).toHaveAttribute("inert", "");
   await input.fill("9999");
   await summary.press("Space");
   await expect(input).toBeHidden();
@@ -224,6 +295,34 @@ test("reuses the PNG download URL without invalidating an activated download on 
   const second = await ready;
   expect(await readFile(await second.path())).toEqual(first.bytes);
   expect(await page.evaluate(() => (Reflect.get(window, "pngUrls") as () => number)())).toBe(1);
+});
+
+test("cancels a pending WAV save and retries with one click", async ({ page, site }) => {
+  const names: string[] = [];
+  page.on("download", file => names.push(file.suggestedFilename()));
+  await page.addInitScript(() => {
+    let held = false;
+    Worker.prototype.postMessage = new Proxy(Worker.prototype.postMessage, {
+      apply(post, worker, args) {
+        if (!held && args[0]?.kind === "synthesise") {
+          held = true;
+          return;
+        }
+        Reflect.apply(post, worker, args);
+      },
+    });
+  });
+  await page.goto(site.url);
+  await picker(page).setInputFiles(fixture("tone.wav"));
+  const save = button(page, L.saveAudio);
+  await save.click();
+  await expect(save).toBeDisabled();
+  await button(page, L.cancel).click();
+  await expect(save).toBeEnabled();
+  const wav = await download(page, L.saveAudio);
+  expect(wav.name).toBe("tone.wav");
+  expect(wav.bytes.toString("ascii", 8, 12)).toBe("WAVE");
+  expect(names).toEqual(["tone.wav"]);
 });
 
 test("keeps keyboard focus and preserves the current work when a replacement fails", async ({ page, site }) => {
@@ -266,6 +365,10 @@ test("applies a settings draft explicitly and can discard it", async ({ page, si
   const apply = button(page, L.apply);
   const undo = button(page, L.discardChanges);
   await expect(facts).toContainText(L.storeCompact);
+  await expect(apply).toBeVisible();
+  await expect(undo).toBeVisible();
+  await expect(apply).toBeDisabled();
+  await expect(undo).toBeDisabled();
   await page.locator("details.more > summary").click();
   const sampleRate = page.getByRole("combobox", { name: L.sampleRate, exact: true });
   await sampleRate.selectOption("8000");
@@ -282,10 +385,19 @@ test("applies a settings draft explicitly and can discard it", async ({ page, si
   await expect(page.getByRole("alert")).toHaveText(L.errRange);
   await expect(facts).toContainText(L.storeCompact);
 
+  await start.fill("0");
+  await end.fill("9999");
+  await apply.click();
+  await expect(end).toHaveAttribute("aria-invalid", "true");
+  await expect(end).toBeFocused();
+  await expect(start).not.toHaveAttribute("aria-invalid", "true");
+
   await undo.click();
   await expect(page.getByRole("radio", { name: L.compact })).toBeChecked();
   await expect(sampleRate).toHaveValue("0");
   await expect(page.getByRole("alert")).toBeHidden();
+  await expect(undo).toBeVisible();
+  await expect(undo).toBeDisabled();
   await preservePhase(page);
 });
 
@@ -437,14 +549,14 @@ test("plays image audio below Web Audio's guaranteed buffer sample rates at its 
   });
   const track = timeline(page);
   await expect(track).toBeVisible();
-  await track.click();
+  await page.locator(".spec").click();
   await button(page, L.play).click();
   await expect.poll(() => page.evaluate(() => Reflect.get(window, "importedAudio"))).toMatchObject({
     rate: 8000, speed: 0.125,
   });
   const offset: number = await page.evaluate(() => Reflect.get(window, "importedAudio").offset);
-  expect(offset).toBeGreaterThan(7.9);
-  expect(offset).toBeLessThan(8.4);
+  expect(offset).toBeCloseTo(0.128, 3);
+  await expect(button(page, L.pause)).toBeVisible();
   await expect(page.getByRole("alert")).toBeHidden();
 });
 

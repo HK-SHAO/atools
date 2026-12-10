@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import DEMO_URL from "../assets/demo.ogg";
 import { decodeAudioFile, MAX_AUDIO_BYTES, sniffAudio, type Decoded } from "../lib/audio";
 import type { Samples } from "../lib/arrays";
-import { downloadName, sniff, type ReadMode } from "../lib/container";
+import { downloadName, sniff } from "../lib/container";
 import { t, type Key } from "../lib/i18n";
 import { VOICE, clampEncode, sourceSr, type Encode } from "../lib/params";
 import { MAX_IMAGE_BYTES } from "../lib/png";
@@ -22,11 +22,11 @@ interface Output {
 
 export type Project = Output & (
   | { kind: "audio"; source: AudioSource; ref: Samples; image: Blob; imageName: string; enc: Encode }
-  | { kind: "image"; source: { name: string }; mode: ReadMode }
+  | { kind: "image"; source: { name: string } }
 );
 
 type StageKind = "open" | "convert" | "restore" | "refine";
-export type Stage = { kind: StageKind; label: string; value: number | null } | null;
+export type Stage = { kind: StageKind; value: number | null } | null;
 export type SetEncode = (next: Encode | ((current: Encode) => Encode)) => void;
 
 interface Operation {
@@ -84,21 +84,19 @@ export function useStudio() {
     };
   }, [cancel, stop]);
 
-  const begin = useCallback((kind: StageKind, label: Key): Operation => {
+  const begin = useCallback((kind: StageKind): Operation => {
     stop();
     const op = { kind, controller: new AbortController() };
     active.current = op;
-    update({ stage: { kind, label: t(label), value: null }, error: null });
+    update({ stage: { kind, value: null }, error: null });
     return op;
   }, [stop, update]);
 
-  const report = useCallback((op: Operation, label: Key, value: number | null = null) => {
+  const report = useCallback((op: Operation, value: number) => {
     if (active.current !== op) return;
-    const percent = value === null ? null : Math.round(value * 100) / 100;
-    const stage = latest.current.stage;
-    const name = t(label);
-    if (stage?.label !== name || stage.value !== percent)
-      update({ stage: { kind: op.kind, label: name, value: percent } });
+    const progress = Math.round(value * 100) / 100;
+    if (latest.current.stage?.value !== progress)
+      update({ stage: { kind: op.kind, value: progress } });
   }, [update]);
 
   const complete = useCallback(async (op: Operation, fallback: Key, perform: () => Promise<Result>) => {
@@ -128,14 +126,10 @@ export function useStudio() {
     if (project.audio && (!fine || project.audioFine)) return Promise.resolve(project.audio);
     if (running?.restore) return running.restore;
 
-    const label = fine ? "stageRefine" : "stageRestore";
-    const op = begin(fine ? "refine" : "restore", label);
+    const op = begin(fine ? "refine" : "restore");
     op.restore = complete(op, "errRestore", async () => {
-      const audio = await io.synthesise(spec, fine, value => report(op, label, value));
-      return {
-        project: { ...project, audio, audioFine: fine },
-        ...(fine ? { hint: t("hintRefined") } : {}),
-      };
+      const audio = await io.synthesise(spec, fine, value => report(op, value));
+      return { project: { ...project, audio, audioFine: fine } };
     }).then(result => result?.audio ?? null);
     return op.restore;
   }, [begin, complete, io, report]);
@@ -148,10 +142,8 @@ export function useStudio() {
     const { enc, note } = fitEncode(
       clampEncode(requested, nativeRate), nativeRate, resampledLength(end - start, source.sr, nativeRate),
     );
-    report(op, "stageConvert");
     const { spec, ref, image } = await io.convert(source.pcm, source.sr, enc.sr || nativeRate, enc, (value, phase) => {
-      if (phase === "pack") report(op, "stagePack");
-      else report(op, "stageEncode", value);
+      if (phase !== "pack") report(op, value * 0.9);
     });
     return {
       project: {
@@ -166,7 +158,7 @@ export function useStudio() {
     const project = latest.current.project;
     if (project?.kind !== "audio" || active.current) return;
     const next = typeof change === "function" ? change(project.enc) : change;
-    const op = begin("convert", "stageConvert");
+    const op = begin("convert");
     void complete(op, "errConvert", () => convert(op, project.source, next));
   }, [begin, complete, convert]);
 
@@ -179,7 +171,6 @@ export function useStudio() {
     const signal = op.controller.signal;
     if (blob.size > MAX_AUDIO_BYTES) throw new Error(t("errAudioSize"));
     await waitForDecode(signal);
-    report(op, "stageDecode");
     const pending = (async () => {
       const bytes = await blob.arrayBuffer();
       signal.throwIfAborted();
@@ -193,10 +184,10 @@ export function useStudio() {
       decoding.current = null;
     }
     return convert(op, { ...decoded, name }, VOICE);
-  }, [convert, io, report, waitForDecode]);
+  }, [convert, io, waitForDecode]);
 
   const open = useCallback((file: File) => {
-    const op = begin("open", "stageRead");
+    const op = begin("open");
     return complete(op, "errFile", async () => {
       if (file.size === 0) throw new Error(t("errEmptyFile"));
       const signal = op.controller.signal;
@@ -207,21 +198,21 @@ export function useStudio() {
       if (!image) return loadAudio(op, file, file.name);
 
       if (file.size > MAX_IMAGE_BYTES) throw new Error(t("errImage"));
-      report(op, "stageReadImage");
       const { spec, mode, guessed } = await io.readImage(file, file.name);
       const hint = guessed ? t("hintGuessed")
         : spec.meta.exact && spec.phaseWeak ? t("hintWeakPhase")
         : spec.meta.exact && !spec.phaseCos && !spec.precision ? t("hintNoPhase")
+        : mode === "degraded" ? t("readDegraded")
         : null;
       return {
-        project: { kind: "image", source: { name: file.name }, spec, mode, audio: null, audioFine: false },
+        project: { kind: "image", source: { name: file.name }, spec, audio: null, audioFine: false },
         hint,
       };
     });
-  }, [begin, complete, io, loadAudio, report]);
+  }, [begin, complete, io, loadAudio]);
 
   const demo = useCallback(() => {
-    const op = begin("open", "stageRead");
+    const op = begin("open");
     return complete(op, "errDemo", async () => {
       const signal = op.controller.signal;
       const res = await fetch(DEMO_URL, { signal });

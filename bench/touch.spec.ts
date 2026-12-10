@@ -11,7 +11,18 @@ test("fits a narrow viewport and separates touch seeking from playback", async (
     overflow: app.scrollWidth - app.clientWidth,
   }))).toEqual({ width: 320, overflow: 0 });
 
-  await track.tap({ position: { x: 45, y: 30 } });
+  const saveWav = page.getByRole("button", { name: L.saveAudio, exact: true });
+  const exports = await page.locator(".exports > button").evaluateAll(buttons => {
+    const bounds = buttons.map(button => button.getBoundingClientRect());
+    return { count: bounds.length, rows: new Set(bounds.map(box => box.y)).size, height: Math.min(...bounds.map(box => box.height)) };
+  });
+  expect(exports).toMatchObject({ count: 2, rows: 1 });
+  expect(exports.height).toBeGreaterThanOrEqual(44);
+  const download = page.waitForEvent("download");
+  await saveWav.tap();
+  expect((await download).suggestedFilename()).toMatch(/\.wav$/);
+
+  await page.locator(".spec").tap({ position: { x: 45, y: 30 } });
   await expect.poll(async () => Number(await track.inputValue())).toBeGreaterThan(0);
   const play = page.getByRole("button", { name: L.play, exact: true });
   const pause = page.getByRole("button", { name: L.pause, exact: true });
@@ -36,21 +47,37 @@ test("fits a narrow viewport and separates touch seeking from playback", async (
   await expect(dialog).toBeInViewport({ ratio: 1 });
   await dialog.getByRole("button", { name: L.close, exact: true }).tap();
   await expect(dialog).toBeHidden();
+
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.getByRole("button", { name: L.about }).tap();
+  await expect(dialog).toBeInViewport({ ratio: 1 });
+  await dialog.getByRole("button", { name: L.close, exact: true }).tap();
+  await expect(dialog).toBeHidden();
 });
 
-test("cancels a touch scrub and allows vertical scrolling over the timeline", async ({ browserName, context, page, site }) => {
+test("commits a horizontal touch scrub, handles cancellation, and allows vertical scrolling", async ({ browserName, context, page, site }) => {
   test.skip(browserName !== "chromium", "Playwright exposes continuous trusted touch input through Chromium CDP");
   await openDemo(page, site.url);
   const track = timeline(page);
   await track.scrollIntoViewIfNeeded();
   const box = (await track.boundingBox())!;
   const y = box.y + 20;
-  const before = await track.inputValue();
   const cdp = await context.newCDPSession(page);
   try {
     await cdp.send("Input.dispatchTouchEvent", {
       type: "touchStart", touchPoints: [{ x: box.x + 30, y }],
     });
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchMove", touchPoints: [{ x: box.x + box.width / 2, y }],
+    });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect(track).toHaveValue("50");
+    const before = await track.inputValue();
+
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart", touchPoints: [{ x: box.x + 30, y }],
+    });
+    expect(await track.inputValue()).toBe(before);
     await cdp.send("Input.dispatchTouchEvent", {
       type: "touchMove", touchPoints: [{ x: box.x + box.width / 3, y }],
     });
@@ -68,6 +95,7 @@ test("cancels a touch scrub and allows vertical scrolling over the timeline", as
     const x = viewportTrack.x + viewportTrack.width / 2;
     const from = viewportTrack.y + viewportTrack.height * 0.8;
     await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: from }] });
+    expect(await track.inputValue()).toBe(before);
     for (const offset of [25, 50, 90]) {
       await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: from - offset }] });
     }

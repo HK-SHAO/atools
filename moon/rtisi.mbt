@@ -14,6 +14,12 @@ let rtisi_indexed_flag : Int32 = 2
 let rtisi_separate_band_flag : Int32 = 4
 
 ///|
+let rtisi_cues_flag : Int32 = 8
+
+///|
+let rtisi_cue_bytes : Int32 = 6
+
+///|
 priv struct RtJob {
   frames : Int32
   bins : Int32
@@ -28,6 +34,8 @@ priv struct RtJob {
   has_warm : Bool
   indexed : Bool
   band_levels : Int32
+  cue_offset : Int32
+  cue_sines : FixedArray[Double]
   arena : FixedArray[Double]
   slot : FixedArray[Double]
   hann : FixedArray[Double]
@@ -105,12 +113,18 @@ pub fn rtisi_open(
   let band = (flags & rtisi_band_flag) != 0
   let separate_band = indexed && band && (flags & rtisi_separate_band_flag) != 0
   let band_levels = if separate_band { fb } else if band { 0 } else { -1 }
-  let bytes = if separate_band {
+  let level_bytes = if separate_band {
     2 * fb
   } else if indexed || band {
     fb
   } else {
     0
+  }
+  let has_cues = (flags & rtisi_cues_flag) != 0
+  let bytes = if has_cues {
+    level_bytes + frames * rtisi_cue_bytes
+  } else {
+    level_bytes
   }
   let padded = samples + win
   let span = k * a + win
@@ -146,6 +160,18 @@ pub fn rtisi_open(
     has_warm: has_warm != 0,
     indexed,
     band_levels,
+    cue_offset: if has_cues {
+      level_bytes
+    } else {
+      -1
+    },
+    cue_sines: if has_cues {
+      FixedArray::makei(256, angle => {
+        sin(angle.to_double() * (@math.PI / 128.0))
+      })
+    } else {
+      []
+    },
     arena: job_d(h),
     slot: slot_mem_of(slot_id),
     hann: plan_hann_of(plan_id),
@@ -180,7 +206,7 @@ pub fn rtisi_off(h : Int32, which : Int32) -> Int32 {
 }
 
 ///|
-/// Returns a byte-buffer offset for band or magnitude levels.
+/// Returns a byte-buffer offset for band levels, magnitude levels, or phase cues.
 #export_name("dsp_rtisi_levels")
 pub fn rtisi_levels(h : Int32, which : Int32) -> Int32 {
   match rt_at(h) {
@@ -189,6 +215,7 @@ pub fn rtisi_levels(h : Int32, which : Int32) -> Int32 {
       match which {
         0 => job.band_levels
         1 => if job.indexed { 0 } else { -1 }
+        2 => job.cue_offset
         _ => -1
       }
   }
@@ -285,6 +312,122 @@ fn rt_row(job : RtJob, head : Int32, frame : Int32) -> Int32 {
 }
 
 ///|
+fn rt_cue_record(job : RtJob, at : Int32) -> Int32 {
+  job.levels.unsafe_get(at).to_int() |
+  (job.levels.unsafe_get(at + 1).to_int() << 8)
+}
+
+///|
+fn rt_cue_bin(job : RtJob, record : Int32) -> Int32 {
+  let code = record & 0x0fff
+  if code > job.bins {
+    -1
+  } else {
+    code - 1
+  }
+}
+
+///|
+fn rt_cue_magnitude(job : RtJob, cell : Int32) -> Double {
+  let index = if job.indexed {
+    job.levels.unsafe_get(cell).to_int()
+  } else {
+    cell
+  }
+  job.arena.unsafe_get(index)
+}
+
+///|
+fn rt_apply_cue(
+  job : RtJob,
+  row : Int32,
+  frame : Int32,
+  bin : Int32,
+  other : Int32,
+  angle : Int32,
+  neighbors : Int32,
+) -> Unit {
+  let arena = job.arena
+  let re = job.off_re + row
+  let im = job.off_im + row
+  let r = arena.unsafe_get(re + bin)
+  let i = arena.unsafe_get(im + bin)
+  let amplitude = (r * r + i * i).sqrt()
+  if amplitude <= 0.0 {
+    return
+  }
+  let u = job.cue_sines.unsafe_get((angle + 64) & 255)
+  let v = job.cue_sines.unsafe_get(angle)
+  arena.unsafe_set(re + bin, amplitude * u)
+  arena.unsafe_set(im + bin, amplitude * v)
+  if neighbors == 0 {
+    return
+  }
+
+  let base = frame * job.bins
+  let minimum = rt_cue_magnitude(job, base + bin) * 0.18
+  for d = -1; d <= 1; d = d + 2 {
+    let flag = if d < 0 { 0x1000 } else { 0x2000 }
+    if (neighbors & flag) == 0 {
+      continue
+    }
+    let b = bin + d
+    if b <= 0 || b >= job.bins - 1 || (other >= 0 && (b - other).abs() <= 1) {
+      continue
+    }
+    if (job.indexed && job.levels.unsafe_get(base + b).to_int() == 0) ||
+      rt_cue_magnitude(job, base + b) < minimum {
+      continue
+    }
+    let x = arena.unsafe_get(re + b)
+    let y = arena.unsafe_get(im + b)
+    let m = (x * x + y * y).sqrt()
+    let xr = 0.45 * x - 0.55 * m * u
+    let yi = 0.45 * y - 0.55 * m * v
+    let norm = (xr * xr + yi * yi).sqrt()
+    if norm > 0.0 {
+      let scale = m / norm
+      arena.unsafe_set(re + b, xr * scale)
+      arena.unsafe_set(im + b, yi * scale)
+    }
+  }
+}
+
+///|
+fn rt_apply_cues(job : RtJob, row : Int32, frame : Int32) -> Unit {
+  if job.cue_offset < 0 {
+    return
+  }
+  let at = job.cue_offset + frame * rtisi_cue_bytes
+  let first = rt_cue_record(job, at)
+  let second = rt_cue_record(job, at + 3)
+  let left = rt_cue_bin(job, first)
+  let right = rt_cue_bin(job, second)
+  if left >= 0 {
+    rt_apply_cue(
+      job,
+      row,
+      frame,
+      left,
+      right,
+      job.levels.unsafe_get(at + 2).to_int(),
+      first & 0x3000,
+    )
+  }
+  if right >= 0 && right != left {
+    rt_apply_cue(
+      job,
+      row,
+      frame,
+      right,
+      left,
+      job.levels.unsafe_get(at + 5).to_int(),
+      second & 0x3000,
+    )
+  }
+}
+
+///|
 fn rt_start(job : RtJob, row : Int32, f : Int32) -> Unit {
   let bins = job.bins
   let base = f * bins
@@ -306,6 +449,7 @@ fn rt_start(job : RtJob, row : Int32, f : Int32) -> Unit {
       arena.unsafe_set(im + b, g * 0.0)
     }
   }
+  rt_apply_cues(job, row, f)
 }
 
 ///|
@@ -370,6 +514,7 @@ fn rt_unpack(job : RtJob, row : Int32, f : Int32, side : Int32) -> Unit {
     arena.unsafe_set(re + b, g * u)
     arena.unsafe_set(im + b, g * v)
   }
+  rt_apply_cues(job, row, f)
 }
 
 ///|

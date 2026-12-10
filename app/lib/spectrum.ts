@@ -1,8 +1,10 @@
-import type { Samples } from "./arrays";
+import type { Bytes, Samples } from "./arrays";
+import { captureCues, CUE_FRAME_BYTES, filterCues, projectCues } from "./compact-cues.ts";
 import { t } from "./i18n.ts";
 import { SR_MIN, SR_MAX, dbSpanOf, hopOf, sourceSr, srLabel, stepsOf, winOf, type Encode } from "./params.ts";
 import { angleCode, magnitudeCode, magnitudeDb, precisionDecoder, type Precision } from "./precision.ts";
-import { TUNE, type PhaseAnchor } from "./phase.ts";
+import { repairPrecision } from "./precision-repair.ts";
+import { repairMagnitude, TUNE, type PhaseAnchor } from "./phase.ts";
 import { resampledLength } from "./resample.ts";
 import { rtisiLa, type Band } from "./rtisi.ts";
 import { Frames, overlapGain, padOf, uncovered } from "./stft.ts";
@@ -34,6 +36,7 @@ const SLICE_MS = 12;
 const COMPACT_DB_MIN = -224;
 const COMPACT_POWER_FLOOR = 10 ** (COMPACT_DB_MIN / 10);
 const COMPACT_DB_STEP = 232 / 65535;
+const CUE_PEAK_RANGE = Math.round(16 / COMPACT_DB_STEP);
 
 export class Aborted extends Error {
   constructor() {
@@ -67,6 +70,7 @@ export interface Spectrum {
 
   phaseW?: Uint8Array | null;
   phaseWeak?: boolean;
+  phaseCues?: Bytes;
   precision?: Precision;
 
   meta: Meta;
@@ -75,7 +79,7 @@ export interface Spectrum {
 // Exact, with phase data complete and trustworthy: synthesis reads the phase directly and nothing
 // needs rebuilding (the "Rebuild phase" button is shown under the same condition).
 export const hasStrongPhase = (s: Spectrum): boolean =>
-  !!(s.meta.exact && (s.precision || (s.phaseCos && s.phaseSin && !s.phaseWeak)));
+  !!(s.meta.exact && ((s.precision && !s.precision.valid) || (s.phaseCos && s.phaseSin && !s.phaseWeak)));
 
 interface Shape {
   win: number;
@@ -252,6 +256,7 @@ export async function encode(
   }
 
   const mags = exact ? null : new Uint16Array(cellCount);
+  const cues = exact ? null : new Uint8Array(frames * CUE_FRAME_BYTES);
   const core = new Frames(win);
   try {
     let peak = 0;
@@ -271,16 +276,20 @@ export async function encode(
           precision.low[i] = code;
           precision.angle[i] = angleCode(r, c);
         }
-      } else if (mags) {
+      } else if (mags && cues) {
+        let totalPower = 0;
         for (let b = 0; b < bins; b++) {
           const r = re[b]!;
           const c = im[b]!;
-          const power = (r * r + c * c) / scale2;
+          const p = r * r + c * c;
+          totalPower += p;
+          const power = p / scale2;
           if (power > peak) peak = power;
           if (!(power >= COMPACT_POWER_FLOOR)) continue;
           const db = 10 * Math.log10(power);
           mags[base + b] = Math.min(65535, Math.round((db - COMPACT_DB_MIN) / COMPACT_DB_STEP));
         }
+        captureCues(cues, f, re, im, mags, bins, CUE_PEAK_RANGE, totalPower);
       }
       if ((f & 15) === 15 && Date.now() >= next) {
         if (alive && !alive()) throw new Aborted();
@@ -302,6 +311,7 @@ export async function encode(
         const q = Math.round(mags[i]! * gain + bias);
         levels[i] = Math.round(Math.max(0, Math.min(steps, q)) * 255 / steps);
       }
+      if (cues && filterCues(cues, levels, bins)) spec.phaseCues = cues;
     }
     if (alive && !alive()) throw new Aborted();
     onProgress?.(1);
@@ -448,7 +458,7 @@ const fitBand = (band: Band, d: number, i: number): number => {
   return d > hi ? hi : d;
 };
 
-function finish(x: Float64Array, start: number, samples: number, sr: number): Samples {
+function finish(x: Float64Array, start: number, samples: number, taper: number): Samples {
   const source = x.subarray(start, start + samples);
   let peak = 0;
   for (const v of source) peak = Math.max(peak, Math.abs(v));
@@ -460,7 +470,7 @@ function finish(x: Float64Array, start: number, samples: number, sr: number): Sa
   } else {
     out.set(source);
   }
-  const fade = Math.min(Math.floor(samples / 16), Math.floor(sr * 0.005));
+  const fade = Math.min(Math.floor(samples / 16), taper);
   if (fade >= 2) {
     for (let i = 0; i < fade; i++) {
       const taper = Math.sin((Math.PI / 2) * (i / fade));
@@ -474,6 +484,7 @@ function finish(x: Float64Array, start: number, samples: number, sr: number): Sa
 
 async function glRefine(
   x: Float64Array,
+  offset: number,
   magnitude: Float64Array,
   spec: Spectrum,
   iters: number,
@@ -482,13 +493,13 @@ async function glRefine(
   anchor?: PhaseAnchor | null,
   band?: Band | null,
 ): Promise<void> {
-  const { meta, levels } = spec;
+  const { meta, levels, phaseCues } = spec;
   const { win, hop, bins, frames, samples } = meta;
   const core = new Frames(win);
   try {
     const padded = samples + win;
-    const acc = new Float64Array(padded);
-    const previous = iters > 1 ? new Float32Array(padded) : null;
+    const acc = new Float64Array(x.length);
+    const previous = iters > 1 ? new Float32Array(x.length) : null;
 
     const gain = overlapGain(win, hop, frames, padded);
 
@@ -496,19 +507,23 @@ async function glRefine(
     let { re, im } = core.data();
 
     for (let it = 0; it < iters; it++) {
+      const history = it > 0 && (!phaseCues || it + 1 < iters) ? previous : null;
       let writtenUntil = 0;
       for (let f = 0; f < frames; f++) {
         const base = f * bins;
-        const start = f * hop;
+        const start = f * hop - offset;
+        if (start >= x.length) break;
         core.analyse(x, start);
         for (let b = 0; b < bins; b++) {
           const cr = re[b]!;
           const ci = im[b]!;
-          const d = Math.sqrt(cr * cr + ci * ci) || 1e-30;
+          const d = Math.sqrt(cr * cr + ci * ci);
           const i = base + b;
           const m = band ? fitBand(band, d, i) : magnitude[levels[i]!]!;
-          let pr = (cr / d) * m;
-          let pi = (ci / d) * m;
+          const scale = d > 0 ? m / d : 0;
+          let pr = cr * scale;
+          let pi = ci * scale;
+          if (!d && levels[i] && m > 0) pr = (b & 1) ? -m : m;
 
           if (anchor) {
             const wv = anchor.w[i]! * (TUNE.anchorLambda / 255);
@@ -526,6 +541,7 @@ async function glRefine(
           re[b] = pr;
           im[b] = pi;
         }
+        if (phaseCues) projectCues(phaseCues, f, bins, levels, magnitude, re, im);
         core.add(acc, start, bins, writtenUntil);
         writtenUntil = start + win;
         if (alive && (f & 31) === 31 && Date.now() >= next) {
@@ -536,9 +552,9 @@ async function glRefine(
           next = Date.now() + SLICE_MS;
         }
       }
-      for (let i = 0; i < padded; i++) {
-        const y = acc[i]! * gain(i);
-        x[i] = it > 0 && previous ? y + TUNE.momentum * (y - previous[i]!) : y;
+      for (let i = 0; i < x.length; i++) {
+        const y = acc[i]! * gain(i + offset);
+        x[i] = history ? y + TUNE.momentum * (y - history[i]!) : y;
         if (previous) previous[i] = y;
       }
 
@@ -572,7 +588,7 @@ function restoreMagnitude(
   return rtisiLa({ levels, lut: magnitude }, frames, bins, win, hop, samples, {
     iters: fine ? TUNE.fine.rtisiIters : TUNE.rtisiIters,
     budget: fine ? TUNE.fine.rtisiBudget : TUNE.rtisiBudget,
-    seed: { anchor },
+    seed: { anchor, cues: spec.phaseCues },
     band,
     tick: (m, total) => {
       if (Date.now() < next) return;
@@ -587,18 +603,23 @@ function restoreMagnitude(
 }
 
 async function invert(
-  spec: Spectrum,
+  input: Spectrum,
   alive?: () => boolean,
   onProgress?: (p: number) => void,
   fine = false,
 ): Promise<Samples> {
-  const { meta, levels, phaseCos, phaseSin, phaseW } = spec;
-  const { win, sr, frames, samples } = meta;
+  const { meta, phaseCos, phaseSin, phaseW } = input;
+  const { win, sr, frames, samples, bins, hop, bits } = meta;
+  const fullBand = bins === win / 2 + 1;
   if (alive && !alive()) throw new Aborted();
-  if (!levels.some(Boolean)) {
+  if (!samples || !input.levels.some(Boolean)) {
     onProgress?.(1);
     return new Float32Array(samples);
   }
+  const levels = !meta.exact && fullBand && bits === 8 && 4 * hop === win && !phaseW && !input.phaseCues
+    ? repairMagnitude(input.levels, frames, bins) : input.levels;
+  const spec = levels === input.levels ? input : { ...input, levels };
+  const taper = Math.floor(sr * (fullBand ? 0.0005 : 0.005));
   const scale = win / 4;
   const magnitude = Float64Array.from({ length: 256 }, (_, i) =>
     Math.exp(levelToDb(i, meta) * DB_TO_LIN) * scale,
@@ -609,13 +630,15 @@ async function invert(
   if (alive && !alive()) throw new Aborted();
   if (!fine) {
     onProgress?.(1);
-    return finish(y, 0, samples, sr);
+    return finish(y, 0, samples, taper);
   }
-  const x = padOf(y, win);
+  const offset = fullBand ? win / 2 : 0;
+  const x = fullBand ? y : padOf(y, win);
   const cells = frames * (win / 2 + 1);
-  const iters = Math.min(TUNE.fine.glIters, Math.max(1, Math.floor(TUNE.fine.glCells / cells)));
-  await glRefine(x, magnitude, spec, iters, alive, p => onProgress?.(0.55 + 0.45 * p), anchor, band);
-  return finish(x, win / 2, samples, sr);
+  const limit = spec.phaseCues ? TUNE.fine.cueGlIters : TUNE.fine.glIters;
+  const iters = Math.min(limit, Math.max(1, Math.floor(TUNE.fine.glCells / cells)));
+  await glRefine(x, offset, magnitude, spec, iters, alive, p => onProgress?.(0.55 + 0.45 * p), anchor, band);
+  return finish(x, win / 2 - offset, samples, taper);
 }
 
 type Quality = "fast" | "fine";
@@ -626,6 +649,15 @@ export async function synthesise(
   onProgress?: (p: number) => void,
   quality: Quality = "fast",
 ): Promise<Samples> {
+  const precision = spec.precision;
+  if (precision?.valid) {
+    const checkpoint = alive || onProgress ? (p: number) => {
+      if (alive && !alive()) throw new Aborted();
+      onProgress?.(p);
+      if (alive && p < 1) return yieldNow();
+    } : undefined;
+    return repairPrecision(spec, { ...precision, valid: precision.valid }, quality === "fine" ? 3 : 1, checkpoint);
+  }
   if (hasStrongPhase(spec))
     return synthesiseExact(spec, alive, onProgress);
   return invert(spec, alive, onProgress, quality === "fine");

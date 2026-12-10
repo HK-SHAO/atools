@@ -268,6 +268,63 @@ test "white box: indexed magnitude uses a LUT and shares levels with its band" {
 }
 
 ///|
+test "white box: sparse cues use six bytes per frame outside magnitude and band levels" {
+  let frames = 17
+  let win = 256
+  let bins = win / 2 + 1
+  let hop = 64
+  let cells = frames * bins
+  let flags = rtisi_band_flag | rtisi_indexed_flag | rtisi_separate_band_flag
+  let base = rtisi_open(frames, bins, win, hop, frames * hop, 4, 1, flags, 0.0)
+  let guided = rtisi_open(
+    frames,
+    bins,
+    win,
+    hop,
+    frames * hop,
+    4,
+    1,
+    flags | rtisi_cues_flag,
+    0.0,
+  )
+  assert_true(base > 0 && guided > 0)
+  assert_eq(rtisi_levels(base, 2), -1)
+  assert_eq(rtisi_levels(guided, 2), 2 * cells)
+  assert_eq(job_words_of(guided), job_words_of(base))
+  assert_eq(job_bytes_of(guided) - job_bytes_of(base), 6 * frames)
+  rtisi_close(base)
+  rtisi_close(guided)
+}
+
+///|
+test "white box: only measured opposite-phase neighbors are guided" {
+  let win = 1024
+  let bins = win / 2 + 1
+  let h = rtisi_open(1, bins, win, win / 4, 200, 1, 0, rtisi_cues_flag, 0.0)
+  assert_true(h > 0)
+  let job = job_of(h)
+  let bin = 260
+  let code = bin + 1
+  let at = rtisi_levels(h, 2)
+  for b = bin - 1; b <= bin + 1; b = b + 1 {
+    job.arena.unsafe_set(b, 1.0)
+  }
+  job.levels.unsafe_set(at, (code & 255).to_byte())
+  job.levels.unsafe_set(at + 2, b'\x40')
+  for flags in [0, 0x10, 0x20] {
+    job.levels.unsafe_set(at + 1, ((code >> 8) | flags).to_byte())
+    rt_start(job, 0, 0)
+    assert_true(job.arena.unsafe_get(job.off_re + bin).abs() < 1.0e-12)
+    assert_eq(job.arena.unsafe_get(job.off_im + bin), 1.0)
+    let left = job.arena.unsafe_get(job.off_im + bin - 1)
+    let right = job.arena.unsafe_get(job.off_im + bin + 1)
+    assert_true(if flags == 0x10 { left < -0.7 } else { left == 0.0 })
+    assert_true(if flags == 0x20 { right < -0.7 } else { right == 0.0 })
+  }
+  rtisi_close(h)
+}
+
+///|
 test "white box: levels are read from byte 0 of the byte segment in the frame loop" {
   let win = 256
   let hop = 64

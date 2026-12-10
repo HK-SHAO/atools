@@ -1,5 +1,6 @@
-import { useLayoutEffect, useRef, type PointerEvent, type RefObject } from "react";
+import { useEffectEvent, useLayoutEffect, useRef, type RefObject } from "react";
 import { t } from "../lib/i18n";
+import { bindPointerSeek } from "./pointerSeek";
 import type { Raster } from "./raster";
 
 interface Props {
@@ -12,21 +13,20 @@ interface Props {
   disabled?: boolean;
 }
 
-type Gesture =
-  | { pointer: number; cancelled: boolean; frame: number; x: number }
-  | { keys: Set<string>; cancelled: boolean };
-
 const RANGE_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
 const ratio = (input: HTMLInputElement) => input.valueAsNumber / 100;
 
-function pointerRatio(input: HTMLInputElement, x: number): number {
-  const { left, width } = input.getBoundingClientRect();
-  return width > 0 ? Math.min(1, Math.max(0, (x - left) / width)) : 0;
-}
-
 export function Spectrogram({ sheet, timelineRef, headRef, onSeek, onScrub, onCancel, disabled }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const gesture = useRef<Gesture | null>(null);
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const pointer = useRef<ReturnType<typeof bindPointerSeek> | null>(null);
+  const keyboard = useRef<{ keys: Set<string>; cancelled: boolean } | null>(null);
+  const preview = useEffectEvent((value: number) => onScrub(value));
+  const commit = useEffectEvent((value: number, focus: boolean) => {
+    onSeek(value);
+    if (focus) timelineRef.current?.focus({ preventScroll: true });
+  });
+  const cancel = useEffectEvent(() => onCancel());
 
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
@@ -38,27 +38,38 @@ export function Spectrogram({ sheet, timelineRef, headRef, onSeek, onScrub, onCa
   }, [sheet]);
 
   useLayoutEffect(() => {
-    const input = timelineRef.current;
-    return () => {
-      const current = gesture.current;
-      gesture.current = null;
-      if (current && "pointer" in current) {
-        cancelAnimationFrame(current.frame);
-        if (input?.hasPointerCapture(current.pointer)) input.releasePointerCapture(current.pointer);
-      }
+    const surface = surfaceRef.current;
+    if (!surface || disabled) return;
+    const binding = bindPointerSeek(surface, {
+      canStart: () => keyboard.current === null,
+      preview: value => preview(value),
+      commit: (value, focus) => commit(value, focus),
+      cancel: () => cancel(),
+    });
+    pointer.current = binding;
+    const events = new AbortController();
+    const { signal } = events;
+    const reset = () => {
+      binding.cancel();
+      if (!keyboard.current) return;
+      keyboard.current = null;
+      cancel();
     };
-  }, [disabled, sheet, timelineRef]);
-
-  const cancelPointer = (event: PointerEvent<HTMLInputElement>) => {
-    const current = gesture.current;
-    if (!current || !("pointer" in current) || current.pointer !== event.pointerId) return;
-    gesture.current = null;
-    cancelAnimationFrame(current.frame);
-    onCancel();
-  };
+    window.addEventListener("pagehide", reset, { signal });
+    window.addEventListener("blur", reset, { signal });
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) reset();
+    }, { signal });
+    return () => {
+      events.abort();
+      reset();
+      pointer.current = null;
+      binding.dispose();
+    };
+  }, [disabled, sheet]);
 
   return (
-    <div className="spec">
+    <div className="spec" ref={surfaceRef}>
       <canvas ref={canvasRef} className="spec-canvas" aria-hidden="true" />
       <div ref={headRef} className="spec-head" aria-hidden="true" />
       <input
@@ -71,78 +82,45 @@ export function Spectrogram({ sheet, timelineRef, headRef, onSeek, onScrub, onCa
         max={100}
         defaultValue={0}
         disabled={disabled}
-        onPointerDown={event => {
-          if (!event.isPrimary || event.button !== 0) return;
-          event.preventDefault();
-          if (gesture.current && "pointer" in gesture.current) return;
-          const input = event.currentTarget;
-          gesture.current = { pointer: event.pointerId, cancelled: false, frame: 0, x: event.clientX };
-          input.focus({ preventScroll: true });
-          input.setPointerCapture(event.pointerId);
-          onScrub(pointerRatio(input, event.clientX));
-        }}
-        onPointerMove={event => {
-          const current = gesture.current;
-          if (!current || !("pointer" in current) || current.pointer !== event.pointerId || current.cancelled) return;
-          current.x = event.clientX;
-          if (current.frame) return;
-          const input = event.currentTarget;
-          current.frame = requestAnimationFrame(() => {
-            current.frame = 0;
-            if (gesture.current === current && !current.cancelled) onScrub(pointerRatio(input, current.x));
-          });
-        }}
-        onPointerUp={event => {
-          const current = gesture.current;
-          if (!current || !("pointer" in current) || current.pointer !== event.pointerId) return;
-          gesture.current = null;
-          cancelAnimationFrame(current.frame);
-          if (current.cancelled) onCancel();
-          else onSeek(pointerRatio(event.currentTarget, event.clientX));
-        }}
-        onPointerCancel={cancelPointer}
-        onLostPointerCapture={cancelPointer}
         onKeyDown={event => {
-          const current = gesture.current;
+          if (pointer.current?.active) {
+            if (RANGE_KEYS.has(event.key)) event.preventDefault();
+            return;
+          }
+          const current = keyboard.current;
           if (event.key === "Escape" && current) {
-            current.cancelled = true;
-            if ("pointer" in current) cancelAnimationFrame(current.frame);
-            onCancel();
+            if (!current.cancelled) {
+              current.cancelled = true;
+              onCancel();
+            }
             event.preventDefault();
           } else if (RANGE_KEYS.has(event.key)) {
-            if (current && "pointer" in current) {
+            if (current?.cancelled) {
               event.preventDefault();
               return;
             }
             if (current) current.keys.add(event.key);
             else {
-              gesture.current = { keys: new Set([event.key]), cancelled: false };
+              keyboard.current = { keys: new Set([event.key]), cancelled: false };
               onScrub(ratio(event.currentTarget));
             }
           }
         }}
         onKeyUp={event => {
-          const current = gesture.current;
-          if (!current || !("keys" in current) || !current.keys.delete(event.key) || current.keys.size) return;
-          gesture.current = null;
-          if (current.cancelled) onCancel();
-          else onSeek(ratio(event.currentTarget));
+          const current = keyboard.current;
+          if (!current || !current.keys.delete(event.key) || current.keys.size) return;
+          keyboard.current = null;
+          if (!current.cancelled) onSeek(ratio(event.currentTarget));
         }}
         onBlur={event => {
-          const current = gesture.current;
+          const current = keyboard.current;
           if (!current) return;
-          if ("pointer" in current) {
-            current.cancelled = true;
-            cancelAnimationFrame(current.frame);
-            onCancel();
-          } else {
-            gesture.current = null;
-            if (current.cancelled) onCancel();
-            else onSeek(ratio(event.currentTarget));
-          }
+          keyboard.current = null;
+          if (!current.cancelled) onSeek(ratio(event.currentTarget));
         }}
         onInput={event => {
-          const current = gesture.current;
+          if (pointer.current?.active) return;
+          const current = keyboard.current;
           if (current?.cancelled) onCancel();
           else if (current) onScrub(ratio(event.currentTarget));
           else onSeek(ratio(event.currentTarget));
