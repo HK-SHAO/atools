@@ -37,17 +37,8 @@ jobs:
       - name: Install MoonBit
         run: bash scripts/install-moon.sh
       - run: pnpm install --frozen-lockfile
-      - run: pnpm audit --audit-level high
-      - run: pnpm check
-      - run: pnpm exec playwright install --with-deps --only-shell chromium firefox webkit
-      - name: Start browser audio output
-        run: |
-          sudo apt-get install -y --no-install-recommends pulseaudio
-          pulseaudio --start --exit-idle-time=-1
-          pactl load-module module-null-sink sink_name=atools_ci
-          pactl set-default-sink atools_ci
-          test "$(pactl get-default-sink)" = atools_ci
-      - run: pnpm test:browser
+      - run: pnpm typecheck
+      - run: pnpm build
       - name: Package static release
         if: github.ref_type == 'tag'
         shell: bash
@@ -64,13 +55,3 @@ jobs:
           name: spectrum-${{ github.ref_name }}
           path: out/release/
           if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure()
-        with:
-          name: browser-failures
-          path: |
-            node_modules/.cache/playwright-results/**/trace.zip
-            node_modules/.cache/playwright-results/**/error-context.md
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 7

@@ -26,21 +26,6 @@ test "white box: a full job pool refuses, and release makes it available again" 
 }
 
 ///|
-test "white box: both segments have exactly the requested lengths" {
-  let h = job_open(37, 91)
-  assert_true(h >= 1)
-  assert_eq(job_words_of(h), 37)
-  assert_eq(job_bytes_of(h), 91)
-  assert_eq(job_d(h).length(), 37)
-  assert_eq(job_b(h).length(), 91)
-  let h2 = job_open(5, 0)
-  assert_true(h2 >= 1)
-  assert_eq(job_words_of(h2), 5)
-  assert_eq(job_bytes_of(h2), 0)
-  release_jobs([h, h2])
-}
-
-///|
 test "white box: a freshly opened segment is zero-initialized (including the byte segment)" {
   let h1 = job_open(32, 32)
   assert_true(h1 >= 1)

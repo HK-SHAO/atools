@@ -1,12 +1,15 @@
 import kernelUrl from "../../moon/_build/wasm/release/build/dsp.wasm?url";
+import type { Samples } from "../lib/arrays";
 import { audit } from "../lib/audit";
 import { decodeAudioFallback } from "../lib/audio-codecs";
+import { renderDemo } from "../lib/demo";
 import { startKernel } from "../lib/dsp";
 import { t } from "../lib/i18n";
 import { imageToSpectrum, spectrumToPng } from "../lib/image";
-import { resample } from "../lib/resample";
-import { cutoffOf, encode, synthesise, type Spectrum } from "../lib/spectrum";
-import type { FromWorker, Job } from "./pipeline";
+import { VOICE, type Encode } from "../lib/params";
+import { resample, slice } from "../lib/resample";
+import { cutoffOf, encode, planEncode, synthesise, type Spectrum } from "../lib/spectrum";
+import type { Converted, FromWorker, Job } from "./pipeline";
 
 interface WorkerGlobal {
   postMessage(message: FromWorker, transfer?: Transferable[]): void;
@@ -20,6 +23,16 @@ const specBuffers = (spec: Spectrum): ArrayBuffer[] =>
     spec.precision?.low, spec.precision?.angle, spec.precision?.valid]
     .map(view => view?.buffer)
     .filter((buffer): buffer is ArrayBuffer => buffer instanceof ArrayBuffer);
+
+async function convert(pcm: Samples, from: number, to: number, enc: Encode): Promise<Converted> {
+  const cutoff = cutoffOf(enc);
+  const ref = from === to && cutoff <= 0 ? pcm : resample(pcm, from, to, cutoff);
+  const spec = await encode(ref, to, enc, undefined, value => {
+    worker.postMessage({ kind: "progress", phase: "encode", value });
+  });
+  worker.postMessage({ kind: "progress", phase: "pack", value: 0 });
+  return { spec, ref, image: await spectrumToPng(spec) };
+}
 
 async function run(request: Job): Promise<void> {
   const report = (value: number): void => worker.postMessage({ kind: "progress", value });
@@ -37,19 +50,23 @@ async function run(request: Job): Promise<void> {
       return;
     }
     await startKernel(kernelUrl);
+    if (request.kind === "demo") {
+      const source = renderDemo();
+      const { enc, note, to } = planEncode(VOICE, source.sr, source.pcm.length);
+      const pcm = slice(source.pcm, source.sr, enc.start, enc.end);
+      const output = await convert(pcm, source.sr, to, enc);
+      const transfer = [...specBuffers(output.spec), source.pcm.buffer];
+      if (output.ref.buffer !== source.pcm.buffer) transfer.push(output.ref.buffer);
+      worker.postMessage({ kind: "done", value: { ...output, source, enc, note } }, transfer);
+      return;
+    }
     if (request.kind === "convert") {
       const { pcm, from, to, enc } = request;
-      const cutoff = cutoffOf(enc);
-      const ref = from === to && cutoff <= 0 ? pcm : resample(pcm, from, to, cutoff);
-      const spec = await encode(ref, to, enc, undefined, value => {
-        worker.postMessage({ kind: "progress", phase: "encode", value });
-      });
-      worker.postMessage({ kind: "progress", phase: "pack", value: 0 });
-      const image = await spectrumToPng(spec);
-      const outputRef = ref === pcm && request.reuseSource ? null : ref;
-      const transfer = specBuffers(spec);
+      const output = await convert(pcm, from, to, enc);
+      const outputRef = output.ref === pcm && request.reuseSource ? null : output.ref;
+      const transfer = specBuffers(output.spec);
       if (outputRef) transfer.push(outputRef.buffer);
-      worker.postMessage({ kind: "done", value: { spec, ref: outputRef, image } }, transfer);
+      worker.postMessage({ kind: "done", value: { ...output, ref: outputRef } }, transfer);
       return;
     }
     if (request.kind === "synthesise") {

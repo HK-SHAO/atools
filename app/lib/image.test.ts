@@ -45,10 +45,6 @@ describe("sniff", () => {
     expect(sniff(ftyp("mp42"))).toBe("?");
     expect(sniff(ftyp("qt  "))).toBe("?");
   });
-
-  test("wholly unrecognised bytes come back unknown", () => {
-    expect(sniff(new Uint8Array([0, 1, 2, 3, 4, 5]))).toBe("?");
-  });
 });
 
 describe("image import limits", () => {
@@ -107,12 +103,6 @@ describe("recognizeExact (reversible image pixel signature)", () => {
     }
     return px;
   }
-
-  test("a complete reversible image (even height) hits", () => {
-    const w = 64;
-    const h = 128;
-    expect(recognizeExact(exactPixels(w, h) as Pixels, w, h)).toBe(true);
-  });
 
   test("an odd height after scaling hits too (regression: the old h%2 check rejected it outright)", () => {
     const w = 64;

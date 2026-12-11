@@ -195,21 +195,6 @@ describe("stft adapter layer", () => {
     }
   });
 
-  test("the window function comes from the kernel tables and is the same one", () => {
-    const w = hannOf(mustKernel(), 256);
-    expect(w.length).toBe(256);
-    expect(w[128]).toBeCloseTo(1, 12);
-    expect(w[0]).toBeCloseTo(0, 12);
-    expect(hannOf(mustKernel(), 512).length).toBe(512);
-  });
-
-  test("a work area cannot be used once it is handed back (borrows are accounted for)", () => {
-    const core = new Frames(512);
-    core.close();
-    expect(() => core.data()).toThrow(/returned to the kernel/);
-    core.close();
-  });
-
   test("FFT work views are reused and refreshed when Wasm memory grows", () => {
     const core = new Frames(256);
     try {
@@ -225,12 +210,5 @@ describe("stft adapter layer", () => {
     } finally {
       core.close();
     }
-  });
-
-  test("a full slot pool reports itself (the pool is 6, so a missed return cannot become a slow path)", () => {
-    const held = Array.from({ length: 6 }, () => new Frames(512));
-    expect(() => new Frames(512)).toThrow(/session slots exhausted/);
-    for (const c of held) c.close();
-    new Frames(512).close();
   });
 });

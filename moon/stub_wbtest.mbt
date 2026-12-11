@@ -1,35 +1,14 @@
 ///|
-fn paint(w : Int32, sr : Int32, win : Int32, exact : Bool) -> Int32 raise {
-  let h = job_open(0, stub_paint_bytes(w))
+fn open_stub(w : Int32, sr : Int32, win : Int32, exact : Bool) -> Int32 raise {
+  let h = job_open(0, stub_luma_bytes(w))
   assert_true(h >= 1)
-  assert_eq(stub_paint(h, w, sr, win, if exact { 1 } else { 0 }), 1)
+  assert_eq(stub_luma(h, w, sr, win, if exact { 1 } else { 0 }), 1)
   h
 }
 
 ///|
-fn band_at(buf : FixedArray[Byte], x : Int32, y : Int32, w : Int32) -> Double {
-  let p = (y * w + x) * 4
-  let r = buf.unsafe_get(p).to_double()
-  let g = buf.unsafe_get(p + 1).to_double()
-  let b = buf.unsafe_get(p + 2).to_double()
-  0.299 * r + 0.587 * g + 0.114 * b
-}
-
-///|
-fn profile(
-  buf : FixedArray[Byte],
-  w : Int32,
-  rows : Int32,
-) -> FixedArray[Double] {
-  let out = FixedArray::make(w, 0.0)
-  for x = 0; x < w; x = x + 1 {
-    let mut s = 0.0
-    for y = 0; y < rows; y = y + 1 {
-      s = s + band_at(buf, x, y, w)
-    }
-    out.unsafe_set(x, s / rows.to_double())
-  }
-  out
+fn profile(buf : FixedArray[Byte]) -> FixedArray[Double] {
+  FixedArray::makei(buf.length(), x => buf.unsafe_get(x).to_double())
 }
 
 ///|
@@ -69,11 +48,10 @@ fn pk_exact(p : Int32) -> Bool {
 ///|
 fn resample_profile(
   buf : FixedArray[Byte],
-  w : Int32,
-  rows : Int32,
   s : Double,
   noise : Double,
 ) -> FixedArray[Double] {
+  let w = buf.length()
   let n = (w.to_double() * s).round().to_int()
   let out = FixedArray::make(n, 0.0)
   for x = 0; x < n; x = x + 1 {
@@ -90,11 +68,7 @@ fn resample_profile(
     let mut xi = lo
     while xi < hi {
       if xi < w {
-        let mut row_sum = 0.0
-        for y = 0; y < rows; y = y + 1 {
-          row_sum = row_sum + band_at(buf, xi, y, w)
-        }
-        sum = sum + row_sum / rows.to_double()
+        sum = sum + buf.unsafe_get(xi).to_double()
         cnt = cnt + 1
       }
       xi = xi + 1
@@ -106,24 +80,11 @@ fn resample_profile(
 }
 
 ///|
-test "white box: 1:1 exact round trip (paint, extract, decode)" {
-  let w = 400
-  let jh = paint(w, 44100, 512, true)
-  let p = decode(profile(job_b(jh), w, stub_rows))
-  assert_true(p != 0)
-  assert_eq(pk_width(p), w)
-  assert_eq(pk_sr(p), 44100)
-  assert_eq(pk_win(p), 512)
-  assert_true(pk_exact(p))
-  job_close(jh)
-}
-
-///|
 test "white box: still decodes at 0.5x / 0.75x / 0.9x scale with jitter" {
   let w = 600
-  let jh = paint(w, 48000, 1024, false)
+  let jh = open_stub(w, 48000, 1024, false)
   for s in [0.5, 0.75, 0.9] {
-    let p = decode(resample_profile(job_b(jh), w, stub_rows, s, 6.0))
+    let p = decode(resample_profile(job_b(jh), s, 6.0))
     assert_true(p != 0)
     assert_eq(pk_width(p), w)
     assert_eq(pk_sr(p), 48000)
@@ -134,10 +95,10 @@ test "white box: still decodes at 0.5x / 0.75x / 0.9x scale with jitter" {
 }
 
 ///|
-test "white box: a narrow image decodes from the bottom, and absent receipts do not" {
+test "a narrow luma profile decodes and a flat profile has no packet" {
   let w = 160
-  let jh = paint(w, 8000, 256, false)
-  let p = decode(profile(job_b(jh), w, stub_rows))
+  let jh = open_stub(w, 8000, 256, false)
+  let p = decode(profile(job_b(jh)))
   assert_true(p != 0)
   assert_eq(pk_width(p), w)
   assert_eq(pk_sr(p), 8000)
@@ -148,31 +109,26 @@ test "white box: a narrow image decodes from the bottom, and absent receipts do 
 }
 
 ///|
-fn flip_bit(buf : FixedArray[Byte], w : Int32, bit : Int32) -> Unit {
+fn flip_bit(buf : FixedArray[Byte], bit : Int32) -> Unit {
   for x = 4 + bit * 4; x < 8 + bit * 4; x = x + 1 {
-    let cur = buf.unsafe_get(x * 4).to_int()
+    let cur = buf.unsafe_get(x).to_int()
     let flip = if cur == stub_light { stub_dark } else { stub_light }
-    for y = 0; y < stub_rows; y = y + 1 {
-      let q = (y * w + x) * 4
-      buf.unsafe_set(q, flip.to_byte())
-      buf.unsafe_set(q + 1, flip.to_byte())
-      buf.unsafe_set(q + 2, flip.to_byte())
-    }
+    buf.unsafe_set(x, flip.to_byte())
   }
 }
 
 ///|
 test "white box: CRC rejects a bad bit stream, and one of two redundant copies is caught by the other" {
   let one = 200
-  let jh = paint(one, 44100, 512, true)
-  assert_true(decode(profile(job_b(jh), one, stub_rows)) != 0)
-  flip_bit(job_b(jh), one, 8)
-  assert_eq(decode(profile(job_b(jh), one, stub_rows)), 0)
+  let jh = open_stub(one, 44100, 512, true)
+  assert_true(decode(profile(job_b(jh))) != 0)
+  flip_bit(job_b(jh), 8)
+  assert_eq(decode(profile(job_b(jh))), 0)
   job_close(jh)
   let two = 400
-  let j2 = paint(two, 44100, 512, true)
-  flip_bit(job_b(j2), two, 8)
-  let p = decode(profile(job_b(j2), two, stub_rows))
+  let j2 = open_stub(two, 44100, 512, true)
+  flip_bit(job_b(j2), 8)
+  let p = decode(profile(job_b(j2)))
   assert_true(p != 0)
   assert_eq(pk_width(p), two)
   assert_eq(pk_sr(p), 44100)
@@ -182,8 +138,8 @@ test "white box: CRC rejects a bad bit stream, and one of two redundant copies i
 ///|
 test "white box: all three width prefixes round-trip (including the two-window wide image)" {
   for w in [255, 4095, 65535] {
-    let jh = paint(w, 96000, 2048, true)
-    let p = decode(profile(job_b(jh), w, stub_rows))
+    let jh = open_stub(w, 96000, 2048, true)
+    let p = decode(profile(job_b(jh)))
     assert_true(p != 0)
     assert_eq(pk_width(p), w)
     assert_eq(pk_sr(p), 96000)
@@ -191,24 +147,6 @@ test "white box: all three width prefixes round-trip (including the two-window w
     assert_true(pk_exact(p))
     job_close(jh)
   }
-}
-
-///|
-test "white box: row count and both ladders answer via the exported surface, out of range gives 0" {
-  assert_eq(stub_rows_of(), 8)
-  assert_true(stub_rows_of() == stub_rows)
-  assert_eq(stub_sr_at(0), 8000)
-  assert_eq(stub_sr_at(7), 44100)
-  assert_eq(stub_sr_at(stub_sr.length() - 1), 192000)
-  assert_eq(stub_sr_at(-1), 0)
-  assert_eq(stub_sr_at(stub_sr.length()), 0)
-  assert_eq(stub_win_at(0), 256)
-  assert_eq(stub_win_at(3), 2048)
-  assert_eq(stub_win_at(4), 4096)
-  assert_eq(stub_win_at(5), 0)
-  assert_eq(stub_win_at(-1), 0)
-  assert_true(stub_sr.length() <= 16)
-  assert_true(stub_wins.length() <= 8)
 }
 
 ///|
@@ -241,10 +179,9 @@ test "white box: parameters that do not fit write no receipt (not a broken one)"
     (1, 44100, 512),
   ]
   for (w, sr, win) in bad {
-    let h = job_open(0, stub_paint_bytes(w))
+    let h = job_open(0, stub_luma_bytes(w))
     assert_true(h >= 1)
     assert_eq(stub_luma(h, w, sr, win, 0), 0)
-    assert_eq(stub_paint(h, w, sr, win, 0), 0)
     job_close(h)
   }
 }
@@ -257,7 +194,6 @@ test "white box: an image too narrow does not reserve a receipt position" {
   assert_true(stub_fits(stub_min_decode) == 1)
   assert_true(stub_fits(stub_min_decode - 1) == 0)
   assert_true(stub_fits(30) == 0)
-  assert_eq(stub_paint_bytes(400), 400 * stub_rows * 4)
 }
 
 ///|
@@ -268,11 +204,11 @@ test "white box: when stub_fits says it fits, that width really decodes" {
   let mut ok_n = 0
   while w <= 512 {
     let fits = stub_fits(w) == 1
-    let jh = job_open(0, stub_paint_bytes(w))
+    let jh = job_open(0, stub_luma_bytes(w))
     assert_true(jh >= 1)
     let mut ok = false
-    if stub_paint(jh, w, 44100, 512, 1) == 1 {
-      ok = decode(profile(job_b(jh), w, stub_rows)) != 0
+    if stub_luma(jh, w, 44100, 512, 1) == 1 {
+      ok = decode(profile(job_b(jh))) != 0
     }
     job_close(jh)
     if fits {

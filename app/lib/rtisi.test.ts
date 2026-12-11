@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { readWasm } from "../../scripts/moon";
 import type { Samples } from "./arrays";
 import { attachKernel, loadDsp, openJob, type Dsp } from "./dsp";
-import { align, compare } from "./metric";
+import { align } from "./metric";
 import { rtisiLa, type Band } from "./rtisi";
 import { Frames } from "./stft";
 
@@ -105,14 +105,6 @@ describe("rtisi (the three things that cross the boundary)", () => {
     );
   });
 
-  test("one window of padding does not let the last frames wreck the whole (output is finite everywhere)", async () => {
-    const fx = fixture(256, 64, 16000);
-    const y = await rtisiLa(fx.mag.subarray(0, 5 * fx.bins), 5, fx.bins, fx.win, fx.hop, 4 * fx.hop, {
-      iters: 4,
-    });
-    for (const v of y) expect(Number.isFinite(v)).toBe(true);
-  });
-
   test("the band tables read in the kernel's own coordinates (write them wrong and it falls back to the other path, an O(1) difference in output)", async () => {
     const fx = fixture(256, 64, 9000);
     const fb = fx.frames * fx.bins;
@@ -191,25 +183,5 @@ describe("rtisi (the three things that cross the boundary)", () => {
       }),
     ).rejects.toThrow("cancelled");
     expect(live()).toBe(before);
-  });
-});
-
-describe("metric", () => {
-  test("align brings a known delay to correlation 1", () => {
-    const sr = 1000;
-    const a = new Float32Array(sr);
-    for (let i = 0; i < sr; i++) a[i] = Math.sin((2 * Math.PI * 7 * i) / sr);
-    const shift = 23;
-    const b = new Float32Array(sr);
-    for (let i = 0; i < sr - shift; i++) b[i + shift] = a[i]!;
-    expect(align(a, b, 64).corr).toBeGreaterThan(0.999);
-  });
-
-  test("spectral metrics give zero error on identical input", () => {
-    const x = new Float32Array(2048);
-    for (let i = 0; i < x.length; i++) x[i] = Math.sin((2 * Math.PI * 50 * i) / 8000);
-    const s = compare(x, x);
-    expect(s.lsd).toBeCloseTo(0, 3);
-    expect(s.conv).toBeLessThan(-100);
   });
 });

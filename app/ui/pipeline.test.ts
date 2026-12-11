@@ -52,12 +52,12 @@ test("cancels one scope, ignores its late messages, and keeps another scope's qu
   const studio = createScope();
   const other = createScope();
   const progress = vi.fn();
-  const first = studio.synthesise(spec, false, progress);
+  const first = studio.demo(progress);
   const queued = studio.synthesise(spec, true);
   const keep = other.synthesise(spec, false);
   const original = TestWorker.instances[0]!;
   const lateMessage = original.onmessage!;
-  expect(original.requests).toHaveLength(1);
+  expect(original.requests).toEqual([{ kind: "demo" }]);
 
   studio.cancel();
   await expect(first).rejects.toBeInstanceOf(Aborted);

@@ -31,12 +31,12 @@ Browser checks exercise Chromium, Firefox, and WebKit. Spectrum uses module Work
 
 ## Maintainer checks
 
-See the [browser and benchmark commands](../bench/README.md) for release verification. When updating MoonBit, change [`.moon-version`](../.moon-version) and the archive hashes in [`scripts/install-moon.sh`](../scripts/install-moon.sh) together. Update [the third-party notices](../THIRD_PARTY_NOTICES.md) when changing bundled third-party code or media.
+The [CI workflow](../.github/workflows/ci.yml) checks TypeScript and builds the site. Use the [local checks](../bench/README.md) to verify browser behavior, DSP quality, and dependencies. When updating MoonBit, change [`.moon-version`](../.moon-version) and the archive hashes in [`scripts/install-moon.sh`](../scripts/install-moon.sh) together. Update [the third-party notices](../THIRD_PARTY_NOTICES.md) when changing bundled third-party code or media.
 
 The AAC dependency is patched to use FAAD2 2.11.4. To regenerate the payload, activate the official Emscripten 4.0.7 SDK and run `bash scripts/rebuild-aac-wasm.sh /tmp/EmscriptenWasm.js` with Node.js 20.18.0, npm, Python 3, and Make. The current payload has SHA-256 `bd1efe6baea2de5453b3e437078b2babfde94d60ce49c09b078a7ed7eec8e6b7`. Use `pnpm patch @wasm-audio-decoders/aac@0.0.1`, replace `src/EmscriptenWasm.js` in the patch directory, and run `pnpm patch-commit` on that directory.
 
 ## Releases
 
-1. Update the version in `package.json` and move the `Unreleased` entries in [`CHANGELOG.md`](../CHANGELOG.md) under that version. Verify the release commit with CI.
-2. Create and push an annotated `v<version>` tag for that commit. The [tagged CI run](../.github/workflows/ci.yml) verifies the version and builds the site with a source link pinned to the commit. After the checks pass, it uploads the static archive and `SHA256SUMS`.
+1. Update the version in `package.json` and move the `Unreleased` entries in [`CHANGELOG.md`](../CHANGELOG.md) under that version. Run the [local checks](../bench/README.md) for the release commit.
+2. Create and push an annotated `v<version>` tag for that commit. The tagged CI run verifies the version, builds the site with a source link pinned to the commit, and uploads the static archive and `SHA256SUMS`.
 3. Download the artifact and check it with `sha256sum -c SHA256SUMS` or `shasum -a 256 -c SHA256SUMS`. Extract it into an empty `dist/`, smoke-test it with `pnpm preview`, and attach the archive and checksum when publishing the [GitHub release](https://github.com/HK-SHAO/atools/releases). To deploy those verified files to Cloudflare, run `pnpm exec wrangler deploy --config cloudflare/wrangler.jsonc`.

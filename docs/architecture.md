@@ -10,7 +10,7 @@ Audio / image → React and Web Audio → Pipeline Worker → MoonBit Wasm
 
 `app/ui/pipeline.ts` runs jobs serially. Cancelling an active job terminates its Worker and preserves unrelated queued jobs. Completed buffers transfer ownership, and an idle Worker releases its Wasm heap. A Worker failure rejects outstanding requests so the next request can reconnect.
 
-The workbench publishes one completed result at a time. Settings are edited locally and applied as one conversion. Cancellation and failed replacement preserve the last result. Audio reconstruction runs on demand for preview or WAV export.
+The workbench publishes one completed result at a time. Settings are edited locally and applied as one conversion. Cancellation and failed replacement preserve the last result. The Worker renders the built-in demo directly to PCM for preview, WAV export, and spectrogram generation. Audio reconstruction runs on demand.
 
 `app/lib/dsp.ts` checks the Wasm ABI version and memory layout. The kernel owns FFT plans and job storage. JavaScript borrows typed views while the owning slot or job is open and reacquires them after a call or yield that could grow memory. Compact restoration stages byte levels and a magnitude table once, then reuses the same job for phase initialization and synthesis.
 

@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import decodeAmr from "@audio/decode-amr";
-import decodeOpus from "@audio/decode-opus";
 import type { Samples } from "../app/lib/arrays";
+import { renderDemo } from "../app/lib/demo.ts";
 import { loadDsp, warmKernel } from "../app/lib/dsp.ts";
 import { imageToSpectrum, spectrumToPng } from "../app/lib/image.ts";
 import { align, barkDistance, envelopeCorr, spectralDistance } from "../app/lib/metric.ts";
@@ -106,15 +106,10 @@ async function speech(): Promise<{ sr: number; pcm: Samples }> {
   return { sr, pcm: Float32Array.from(channelData[0]!.subarray(sr, 3 * sr + 7)) };
 }
 
-async function demo(): Promise<{ sr: number; pcm: Samples }> {
-  const bytes = await readFile(new URL("../app/assets/demo.ogg", import.meta.url));
-  const { sampleRate: sr, channelData } = await decodeOpus(bytes);
+function demo(): { sr: number; pcm: Samples } {
+  const { sr, pcm } = renderDemo();
   const at = Math.round(sr * 0.45);
-  const count = Math.min(channelData[0]!.length - at, Math.round(sr * 1.5) + 1);
-  const pcm = new Float32Array(count);
-  for (const channel of channelData)
-    for (let i = 0; i < count; i++) pcm[i] = pcm[i]! + channel[at + i]! / channelData.length;
-  return { sr, pcm };
+  return { sr, pcm: pcm.slice(at, at + Math.round(sr * 1.5) + 1) };
 }
 
 function config(mode: Encode["mode"], sr: number, fineness: Encode["fineness"] = 1, bits = 8, fmax = 0): Encode {
@@ -328,7 +323,7 @@ for (const [signal, material] of [["voice", voice], ["music", music], ["harsh", 
   );
 }
 
-const clip = await demo();
+const clip = demo();
 const spoken = await speech();
 const odd = new Float32Array(127);
 odd[0] = 0.28;

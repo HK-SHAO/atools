@@ -1,11 +1,11 @@
 import type { Bytes, Samples } from "./arrays";
 import { captureCues, CUE_FRAME_BYTES, filterCues, projectCues } from "./compact-cues.ts";
 import { t } from "./i18n.ts";
-import { SR_MIN, SR_MAX, dbSpanOf, hopOf, sourceSr, srLabel, stepsOf, winOf, type Encode } from "./params.ts";
+import { SR_MIN, SR_MAX, clampEncode, dbSpanOf, hopOf, sourceSr, srLabel, stepsOf, winOf, type Encode } from "./params.ts";
 import { angleCode, magnitudeCode, magnitudeDb, precisionDecoder, type Precision } from "./precision.ts";
 import { repairPrecision } from "./precision-repair.ts";
 import { repairMagnitude, TUNE, type PhaseAnchor } from "./phase.ts";
-import { resampledLength } from "./resample.ts";
+import { resampledLength, sampleRange } from "./resample.ts";
 import { rtisiLa, type Band } from "./rtisi.ts";
 import { Frames, overlapGain, padOf, uncovered } from "./stft.ts";
 import { yieldTask } from "./yield-task.ts";
@@ -195,6 +195,14 @@ export function fitEncode(
     enc: { ...last, end: e.start + keep },
     note: t("hintTrim", { keep: String(keep) }),
   };
+}
+
+export function planEncode(requested: Encode, rate: number, samples: number) {
+  const [start, end] = sampleRange(samples, rate, requested.start, requested.end);
+  if (end <= start) throw new Error(t("errRange"));
+  const nativeRate = sourceSr(rate);
+  const settings = fitEncode(clampEncode(requested, nativeRate), nativeRate, resampledLength(end - start, rate, nativeRate));
+  return { ...settings, to: settings.enc.sr || nativeRate };
 }
 
 const levelToMagDb = (level: number): number => DB_MIN + (level / 255) * DB_SPAN;

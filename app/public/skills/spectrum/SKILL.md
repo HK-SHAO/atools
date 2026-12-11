@@ -8,8 +8,8 @@ license: GPL-3.0-only
 
 Open [Spectrum](https://atools.shao.fun/) in a browser with JavaScript, WebAssembly, local file selection, and downloads. It processes files on the device and handles one file at a time.
 
-- Choose **Open file** or drop the supplied file onto the page. Browser automation can set the file on the native `input[type=file]`. Use **Try demo** to explore without a supplied file.
-- Wait for the file name and the relevant save button to become available. A failed or cancelled replacement can leave the previous result visible. Confirm the active file before saving.
+- Choose **Open file** or drop the supplied file onto the page. Browser automation can set the file on the native `input[type=file]`. **Try demo** synthesizes *Ode to Joy* on the device for playback, WAV export, and spectrogram conversion.
+- Wait for the project title and the relevant save button to become available. A failed or cancelled replacement can leave the previous result visible. Confirm the active project before saving.
 - The labels below are in English. Use their equivalents when the interface is localized.
 
 ## Convert audio to PNG

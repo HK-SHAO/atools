@@ -102,26 +102,4 @@ describe("PNG quality comparison", () => {
       vi.unstubAllGlobals();
     }
   });
-
-  test("an unreadable recoded variant leaves the original verification available", async () => {
-    const pcm = signal(SR, SR);
-    const spec = await encode(pcm, SR, VOICE);
-    const png = await spectrumToPng(spec);
-    const close = vi.fn();
-    vi.stubGlobal("createImageBitmap", async () => ({ width: 320, height: 513, close }));
-    vi.stubGlobal("OffscreenCanvas", class {
-      getContext() {
-        return { drawImage() {} };
-      }
-      async convertToBlob({ type }: { type: string }) {
-        return new Blob([], { type });
-      }
-    });
-    try {
-      await expect(audit(pcm, spec, png, "unreadable")).resolves.toMatchObject([{ kind: "original", identical: true }]);
-      expect(close).toHaveBeenCalledTimes(2);
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
 });

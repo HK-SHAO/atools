@@ -32,25 +32,6 @@ const unpackStub = (packed: number): StubInfo | null => {
   };
 };
 
-export function drawStub(
-  px: Uint8ClampedArray | Uint8Array,
-  w: number,
-  h: number,
-  sr: number,
-  win: number,
-  exact: boolean,
-): void {
-  const dsp = mustKernel();
-  const k = dsp.kernel;
-  const job = openJob(dsp, 0, k.dsp_stub_paint_bytes(w));
-  try {
-    if (!k.dsp_stub_paint(job.handle, w, sr, win, exact ? 1 : 0)) return;
-    px.set(job.b(), (h - stubRows()) * w * 4);
-  } finally {
-    job.close();
-  }
-}
-
 export function stubLuma(w: number, sr: number, win: number, exact: boolean): Uint8Array | null {
   const dsp = mustKernel();
   const k = dsp.kernel;

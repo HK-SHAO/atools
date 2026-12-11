@@ -5,6 +5,7 @@ import type { Stage } from "./useStudio";
 type Kind = NonNullable<Stage>["kind"];
 const STAGE_LABEL: Record<Kind, Key> = {
   open: "stageRead",
+  demo: "stageDemo",
   convert: "stageConvert",
   restore: "stageRestore",
   refine: "stageRefine",
@@ -24,7 +25,7 @@ export function StatusNote({ stage, error, name, onCancel }: Props) {
   if (kind !== lastKind) setLastKind(kind);
   const label = kind ? t(STAGE_LABEL[kind]) : "";
   const value = stage?.value;
-  const announcement = stage ? label : kind === "open" && name && !error ? t("ready", { name }) : "";
+  const announcement = stage ? label : (kind === "open" || kind === "demo") && name && !error ? t("ready", { name }) : "";
 
   useLayoutEffect(() => {
     const bar = progress.current;

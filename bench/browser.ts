@@ -13,7 +13,6 @@ interface Site {
   url: string;
   stop: () => Promise<void>;
   update: (variant?: "next" | "damaged") => void;
-  blockNavigation: (blocked: boolean) => void;
 }
 
 export const test = base.extend<{ site: Site; basePath: string }>({
@@ -40,7 +39,6 @@ export const test = base.extend<{ site: Site; basePath: string }>({
     ));
     if (!headers["Content-Security-Policy"]) throw new Error("Production CSP is missing");
     let updated: "next" | "damaged" | null = null;
-    let blockedNavigation = false;
     const server = await preview({
       configFile: false,
       root,
@@ -52,7 +50,6 @@ export const test = base.extend<{ site: Site; basePath: string }>({
         name: "browser-fixture",
         configurePreviewServer({ middlewares }) {
           middlewares.use((req, res, next) => {
-            if (blockedNavigation && new URL(req.url ?? "", "http://localhost").pathname === basePath) return;
             if (updated && req.url === `${basePath}sw.js`) {
               res.writeHead(200, { "Content-Type": "text/javascript", "Cache-Control": "no-store" });
               res.end(updated === "damaged" ? `${nextWorker}\n// incomplete deployment\n` : nextWorker);
@@ -62,7 +59,7 @@ export const test = base.extend<{ site: Site; basePath: string }>({
             } else if (updated && req.url === basePath) {
               res.writeHead(200, { "Content-Type": "text/html", "Cache-Control": "no-store" });
               res.end(updated === "damaged" ? index : nextIndex);
-            } else if (req.url === `${basePath}missing-chunk.js` || req.url === `${basePath}cache-control.html`) {
+            } else if (req.url === `${basePath}cache-control.html`) {
               res.writeHead(200, { "Content-Type": "text/html" });
               res.end("<!doctype html><title>SPA fallback</title>");
             } else next();
@@ -83,7 +80,6 @@ export const test = base.extend<{ site: Site; basePath: string }>({
       await use({
         url, stop,
         update: (variant = "next") => { updated = variant; },
-        blockNavigation: blocked => { blockedNavigation = blocked; },
       });
     } finally {
       await stop();

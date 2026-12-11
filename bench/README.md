@@ -1,21 +1,24 @@
-# Release checks
+# Local checks
+
+GitHub CI installs the pinned dependencies, runs TypeScript, and builds the site. Run the unit, DSP, and browser checks locally.
 
 ```sh
 pnpm check
+pnpm audit --audit-level high
 pnpm kernel
 pnpm perf
 pnpm exec playwright install --only-shell chromium firefox webkit
 pnpm test:browser
 ```
 
-On Linux, add `--with-deps` to the Playwright install command if browser system libraries are missing. Playback tests need an audio output. The [CI workflow](../.github/workflows/ci.yml) sets up a PulseAudio null sink on headless Ubuntu and retains browser traces on failure.
+On Linux, add `--with-deps` to the Playwright install command if browser system libraries are missing. Playback tests need an audio output.
 
 | Check | Coverage |
 | --- | --- |
-| `quality` | Original PNG round trips across five FFT windows, clean and impaired magnitude data, and partial phase. Includes the bundled audio, AMR speech, sparse impulses, cutoff chirps, quiet signals, and odd or single-sample clips. |
+| `quality` | Original PNG round trips across five FFT windows, clean and impaired magnitude data, and partial phase. Includes the synthesized demo, AMR speech, sparse impulses, cutoff chirps, quiet signals, and odd or single-sample clips. |
 | `kernel` | Resample, encode, and restore timings for tones and broadband audio across sample rates. Reports median latency and checks that repeated runs release jobs and leave Wasm memory at its warmed size. |
 | `perf` | Bounded tap tables versus direct resampling, including coprime rates that would otherwise recompute weights |
-| `test:browser` | Conversion and downloads on Chromium, Firefox, and WebKit. Covers rapid file replacement, cancellation, settings drafts, keyboard and pointer seeking, touch scrolling, playback cleanup, and offline reload at root and subpath. |
+| `test:browser` | Conversion, playback and seeking, touch and dialog focus, cancellation, and offline reload on Chromium, Firefox, and WebKit. |
 
 PNG checks compare PCM at the original sample positions. Magnitude-only cases use spectral convergence, log-spectral distance, Bark-band distance, and envelope agreement because magnitude does not uniquely identify the waveform. The measured waveform and envelope lags are reported in milliseconds, with positive values indicating delayed output. Impulse cases also report the worst peak displacement and the fraction of energy outside each impulse's ±5 ms window, in dB. Bark-band distance is a perceptual proxy.
 

@@ -2,7 +2,7 @@
 /// Returns the host ABI version expected by the JavaScript loader.
 #export_name("dsp_abi")
 pub fn abi() -> Int32 {
-  11
+  12
 }
 
 ///|

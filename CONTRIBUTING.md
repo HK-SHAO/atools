@@ -6,7 +6,7 @@ Issues and pull requests are welcome in English or Chinese. Use the [bug report 
 
 Follow the [build guide](docs/build.md) to install the pinned tools and start the app. The [architecture guide](docs/architecture.md) explains the browser, Worker, and Wasm boundaries.
 
-Run `pnpm check` for code changes. Use the [browser and benchmark guide](bench/README.md) for changes to the UI, playback, file handling, or DSP. Test visible changes with keyboard and touch, including narrow screens. Compare DSP results on the same inputs and settings.
+Run `pnpm check` locally for code changes. Use the [browser and benchmark guide](bench/README.md) for changes to the UI, playback, file handling, or DSP. Test visible changes with keyboard and touch, including narrow screens. Compare DSP results on the same inputs and settings.
 
 ## Open a pull request
 

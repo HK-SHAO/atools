@@ -196,13 +196,6 @@ pub fn stub_win_at(i : Int32) -> Int32 {
 }
 
 ///|
-/// Returns the byte capacity needed to paint an RGBA metadata strip.
-#export_name("dsp_stub_paint_bytes")
-pub fn stub_paint_bytes(w : Int32) -> Int32 {
-  w * stub_rows * 4
-}
-
-///|
 /// Returns the byte capacity needed for a luma metadata profile.
 #export_name("dsp_stub_luma_bytes")
 pub fn stub_luma_bytes(w : Int32) -> Int32 {
@@ -225,36 +218,6 @@ pub fn stub_fits(w : Int32) -> Int32 {
   } else {
     0
   }
-}
-
-///|
-/// Paints an RGBA metadata strip into an open job arena.
-#export_name("dsp_stub_paint")
-pub fn stub_paint(
-  h : Int32,
-  w : Int32,
-  sr : Int32,
-  win : Int32,
-  exact : Int32,
-) -> Int32 {
-  if job_seg(h) < 0 {
-    return 0
-  }
-  let bits = FixedArray::make(stub_bits_cap, 0)
-  let n = stub_encode(bits, w, sr, win, exact, false)
-  if n == 0 || w < stub_span(w) + 2 || job_bytes_of(h) < stub_paint_bytes(w) {
-    return 0
-  }
-  let dst = job_b(h)
-  let alpha : UInt32 = 255 << 24
-  for x = 0; x < w; x = x + 1 {
-    let lum = stub_lum_at(bits, x, w)
-    let px = (lum | (lum << 8) | (lum << 16)).reinterpret_as_uint() | alpha
-    for y = 0; y < stub_rows; y = y + 1 {
-      dst.unsafe_write_uint32_le((y * w + x) * 4, px)
-    }
-  }
-  1
 }
 
 ///|

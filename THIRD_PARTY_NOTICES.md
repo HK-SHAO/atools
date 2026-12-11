@@ -4,7 +4,7 @@ The application is licensed under [GPL-3.0-only](LICENSE). The production build 
 
 ## Media
 
-- The built-in demo is original synthesized audio. Regenerate it from the project source with `node scripts/generate-demo.ts` and FFmpeg with libopus. The checked-in audio was encoded with FFmpeg 9.0.2.
+- Spectrum synthesizes its music-box arrangement of Ludwig van Beethoven’s *Ode to Joy* in [`app/lib/demo.ts`](app/lib/demo.ts). The melody follows [Peter Chubb’s public-domain Mutopia edition](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=528), `Mutopia-2009/08/05-528`.
 - `fixtures/speech-nb.amr` is the unmodified [`js/yuan.amr`](https://github.com/yxl/opencore-amr-js/blob/dcf3d2b5f384a1d9ded2a54e4c137a81747b222b/js/yuan.amr) sample from `yxl/opencore-amr-js`, distributed under [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0). A copy of the license is in `licenses/Apache-2.0.txt` in the source tree.
 - The remaining audio and video fixtures are generated test signals. The M4A variants were encoded with Apple AudioToolbox to cover AAC-LC, HE-AAC, and ALAC. The video fixtures exercise MP4, MOV, WebM, and Matroska, including an MP4 with no audio track.
 

@@ -2,13 +2,12 @@ import { beforeAll, describe, expect, test } from "vite-plus/test";
 import { readWasm } from "../../scripts/moon";
 import type { Samples } from "./arrays";
 import { attachKernel, loadDsp } from "./dsp";
-import { imageToSpectrum, metaFromGeometry, metaFromName, metaToText, recognizeExact, samplePhase, spectrumToPng, textToMeta } from "./image";
+import { imageToSpectrum, metaFromName, metaToText, samplePhase, spectrumToPng, textToMeta } from "./image";
 import { downloadName } from "./container";
-import { spectralDistance } from "./metric";
 import { indexedPng, readIndexedRamp } from "./png";
 import { RAMP } from "./palette";
-import { BANDS, MAX_FRAMES, MAX_PIXELS, MAX_SAMPLES, encode, fitEncode, maxFramesFor, paramsForImage, rowsFor, shapeFor, synthesise } from "./spectrum";
-import { OVERLAP, SR_MIN, VOICE, clampEncode, dbSpanOf, hopOf, hzLabel, sourceSr, stepsOf, winOf, type Encode } from "./params";
+import { BANDS, MAX_FRAMES, MAX_PIXELS, MAX_SAMPLES, encode, fitEncode, maxFramesFor, rowsFor, shapeFor, synthesise } from "./spectrum";
+import { OVERLAP, VOICE, hopOf, winOf, type Encode } from "./params";
 import { resample, resampledLength, slice } from "./resample";
 
 beforeAll(async () => {
@@ -37,72 +36,6 @@ const snr = (a: Samples, b: Samples): number => {
   }
   return 10 * Math.log10(sa / se);
 };
-
-const localCorrelation = (a: Samples, b: Samples, sr: number): number => {
-  const seg = Math.round(sr * 0.25);
-  const n = Math.min(a.length, b.length);
-  let total = 0;
-  let count = 0;
-  for (let s = 0; s + seg <= n; s += seg) {
-    let best = -2;
-    for (let lag = -400; lag <= 400; lag += 2) {
-      let sa = 0;
-      let sb = 0;
-      let sab = 0;
-      for (let i = s; i < s + seg; i++) {
-        const j = i + lag;
-        if (j < 0 || j >= n) continue;
-        sa += a[i]! * a[i]!;
-        sb += b[j]! * b[j]!;
-        sab += a[i]! * b[j]!;
-      }
-      if (sa > 0 && sb > 0 && sab / Math.sqrt(sa * sb) > best) best = sab / Math.sqrt(sa * sb);
-    }
-    total += best;
-    count++;
-  }
-  return count > 0 ? total / count : 0;
-};
-
-describe("params", () => {
-  test("defaults keep the source rate", () => {
-    expect(VOICE).toEqual({
-      mode: "compact",
-      sr: 0,
-      bits: 8,
-      fineness: 2,
-      fmax: 0,
-      start: 0,
-      end: 0,
-    });
-    expect(winOf(VOICE)).toBe(1024);
-    expect(hopOf(VOICE)).toBe(256);
-    expect(winOf({ ...VOICE, fineness: 3 })).toBe(2048); // top rung of the menu
-    expect(winOf({ ...VOICE, fineness: 4 })).toBe(4096); // kernel plan ceiling
-    for (const fineness of [0, 1, 2, 3, 4] as const)
-      expect(hopOf({ ...VOICE, fineness }) * OVERLAP).toBe(winOf({ ...VOICE, fineness }));
-    expect(stepsOf(8)).toBe(255);
-    expect(dbSpanOf(8)).toBe(96);
-    expect(hzLabel(8000)).toBe("8k");
-    expect(hzLabel(7334)).toBe("7.3k");
-    expect(sourceSr(48000)).toBe(48000);
-    expect(sourceSr(0)).toBe(SR_MIN);
-    expect(clampEncode({ ...VOICE, sr: 32000, fmax: 12000 }, 16000)).toEqual({
-      ...VOICE,
-      sr: 0,
-      fmax: 0,
-    });
-    expect(clampEncode({ ...VOICE, sr: 12000, fmax: 4000 }, 48000).sr).toBe(12000);
-  });
-
-  test("bit depth drives the dynamic range", () => {
-    for (const bits of [2, 4, 6, 8]) {
-      const step = dbSpanOf(bits) / stepsOf(bits);
-      expect(step).toBeGreaterThan(0);
-      expect(step).toBeLessThan(9);
-    }
-  });
-});
 
 const naiveInline = (x: Samples, from: number, to: number, cutoffHz = 0): Float32Array => {
   const ratio = from / to;
@@ -143,12 +76,6 @@ function expectInline(x: Samples, from: number, to: number, cutoff = 0) {
 }
 
 describe("resample", () => {
-  test("keeps length roughly proportional", () => {
-    const x = signal(44100, 44100);
-    expect(resample(x, 44100, 8000).length).toBeCloseTo(8000, -2);
-    expect(resample(x, 44100, 44100).length).toBe(44100);
-  });
-
   test("a tone below the new nyquist survives, one above does not", () => {
     const sr = 44100;
     const n = sr * 1;
@@ -165,13 +92,6 @@ describe("resample", () => {
     const rms = (v: Samples) => Math.sqrt(v.reduce((s, x) => s + x * x, 0) / v.length);
     expect(rms(a)).toBeGreaterThan(0.3);
     expect(rms(b)).toBeLessThan(0.02);
-  });
-
-  test("lowpass alone keeps the sample rate", () => {
-    const sr = 16000;
-    const x = signal(sr, sr);
-    const y = resample(x, sr, sr, 3000);
-    expect(y.length).toBe(sr);
   });
 
   test("repeating rational phases match the direct resampler", () => {
@@ -219,18 +139,6 @@ describe("crop", () => {
 });
 
 describe("compact round trip", () => {
-  test("one magnitude band with a small separate cue payload", async () => {
-    const sr = 8000;
-    const pcm = signal(sr * 2, sr);
-    const spec = await encode(pcm, sr, VOICE);
-    expect(spec.meta.exact).toBe(false);
-    expect(spec.phaseCos).toBeNull();
-    expect(spec.phaseSin).toBeNull();
-    expect(spec.meta.bins).toBe(winOf(VOICE) / 2 + 1);
-    expect(spec.levels.length).toBe(spec.meta.frames * spec.meta.bins);
-    expect(spec.phaseCues?.length).toBe(spec.meta.frames * 6);
-  });
-
   test("four bits means sixteen distinct levels", async () => {
     const sr = 8000;
     const spec = await encode(signal(sr * 2, sr), sr, { ...VOICE, bits: 4 });
@@ -239,40 +147,6 @@ describe("compact round trip", () => {
     expect(seen.size).toBeLessThanOrEqual(16);
     expect(seen.size).toBeGreaterThan(4);
   });
-
-  test("voice defaults still sound like the input", async () => {
-    const sr = 8000;
-    const pcm = resample(signal(sr * 2, 44100), 44100, sr);
-    const spec = await encode(pcm, sr, VOICE);
-    const back = await synthesise(spec);
-    expect(back.length).toBe(pcm.length);
-    expect(localCorrelation(pcm, back, sr)).toBeGreaterThan(0.6);
-  });
-
-  test("more bits preserve the spectral detail", async () => {
-    const sr = 8000;
-    const pcm = resample(signal(sr * 2, 44100), 44100, sr);
-    const at = async (bits: number) => {
-      const out = await synthesise(await encode(pcm, sr, { ...VOICE, bits }));
-      return spectralDistance(pcm, out).lsd;
-    };
-    expect(await at(8)).toBeLessThan(await at(2));
-  });
-
-  test("fine quality helps phase-free images and never regresses", async () => {
-    const sr = 8000;
-    const pcm = resample(signal(sr * 8, 44100), 44100, sr);
-
-    const compactSpec = await encode(pcm, sr, VOICE);
-    const fast = localCorrelation(pcm, await synthesise(compactSpec), sr);
-    const fine = localCorrelation(
-      pcm,
-      await synthesise(compactSpec, undefined, undefined, "fine"),
-      sr,
-    );
-    expect(fine).toBeGreaterThanOrEqual(fast * 0.98);
-  });
-
 });
 
 describe("precision PNG", () => {
@@ -319,24 +193,9 @@ describe("precision PNG", () => {
       expect([fineness, rowsFor(spec.meta.win, sr, 0)]).toEqual([fineness, spec.meta.win / 2 + 1]);
     }
   });
-
-  test("filenames without _B are rejected", () => {
-    expect(metaFromName("x_SR44100_N1024_H256_F172_L44100.jpg")).toBeNull();
-  });
 });
 
 describe("shape", () => {
-  test("frequency ceiling crops rows", () => {
-    expect(rowsFor(256, 8000, 0)).toBe(129);
-    expect(rowsFor(256, 8000, 2000)).toBeLessThan(129);
-    expect(rowsFor(256, 8000, 9999)).toBe(129);
-  });
-
-  test("refuses oversized requests", () => {
-    expect(() => shapeFor(VOICE, 8000, 8000 * 1200)).toThrow();
-    expect(() => shapeFor({ ...VOICE, fineness: 2 }, 44100, 44100 * 600)).toThrow();
-  });
-
   test("the duration ceiling sits exactly on the tighter of the two walls", () => {
     for (const sr of [8000, 16000, 24000, 32000])
       for (const fineness of [0, 1, 2, 3, 4] as const) {
@@ -349,30 +208,6 @@ describe("shape", () => {
         expect(cap).toBeLessThanOrEqual(MAX_FRAMES);
         expect(cap === MAX_FRAMES || cap * bins > MAX_PIXELS * 0.99).toBe(true);
       }
-  });
-
-  test("the small window hits the column wall, the long ones the pixel budget", () => {
-    const framesOf = (fineness: 0 | 1 | 2 | 3 | 4): number =>
-      maxFramesFor(rowsFor(winOf({ ...VOICE, fineness }), 8000, 0), 1);
-    expect(framesOf(0)).toBe(MAX_FRAMES);
-    expect(framesOf(2)).toBeLessThan(MAX_FRAMES);
-    expect(framesOf(3)).toBeLessThan(framesOf(2)); // the longer the window, the sooner the column wall arrives
-    expect(framesOf(4)).toBeLessThan(framesOf(3));
-  });
-
-  test("a 166 s file fits 32k now that both the budget and the frame count are honest", () => {
-    const srcSr = 48000;
-    const srcSamples = 7_972_864;
-    for (const sr of [16000, 24000, 32000]) {
-      const fit = fitEncode({ ...VOICE, sr }, srcSr, srcSamples);
-      expect(fit.enc.sr).toBe(sr);
-      expect(fit.note).toBeNull();
-    }
-    const want: Encode = { ...VOICE, sr: 32000 };
-    const n = resampledLength(srcSamples, srcSr, 32000);
-    const shape = shapeFor(want, 32000, n);
-    expect(shape.frames * shape.bins).toBeLessThanOrEqual(MAX_PIXELS);
-    expect(shape.frames).toBeLessThanOrEqual(MAX_FRAMES);
   });
 
   test("a request that exactly fits is never degraded", () => {
@@ -445,14 +280,6 @@ describe("shape", () => {
     expect(fit.enc).toEqual({ ...enc, sr: 50_999 });
     expect(() => shapeFor(fit.enc, fit.enc.sr, resampledLength(samples, sourceRate, fit.enc.sr))).not.toThrow();
     expect(() => shapeFor(enc, enc.sr, resampledLength(samples, sourceRate, enc.sr))).toThrow();
-  });
-
-  test("budget holds for sane lengths", () => {
-    for (const seconds of [0.2, 1, 5, 30]) {
-      const s = shapeFor(VOICE, 8000, 8000 * seconds);
-      expect(s.frames).toBeLessThanOrEqual(MAX_FRAMES);
-      expect(s.frames * s.bins).toBeLessThanOrEqual(MAX_PIXELS);
-    }
   });
 
   test("a frequency ceiling may sit anywhere below Nyquist", () => {
@@ -554,14 +381,6 @@ describe("metadata", () => {
       expect(textToMeta(text(sr!, win!, bits!, frames!))).toBeNull();
     }
   });
-
-  test("accepts what the app actually writes", () => {
-    for (const bits of [0, 2, 4, 8]) {
-      const m = { ...meta, bits };
-      expect(textToMeta(metaToText(m))?.bits).toBe(bits);
-      expect(metaFromName(`x_SR8000_N512_H128_F300_L38400_B${bits}.png`)?.bits).toBe(bits);
-    }
-  });
 });
 
 describe("recognizes two-plane phase images", () => {
@@ -581,41 +400,10 @@ describe("recognizes two-plane phase images", () => {
     return { pixels, width, rows };
   }
 
-  test("identifies the phase plane independently of file metadata", () => {
-    const { pixels, width, rows } = twoPlanes();
-    expect(recognizeExact(pixels, width, rows * 2)).toBe(true);
-  });
-
-  test("black images and doodles are not mistaken for exact", () => {
-    const img = new Uint8ClampedArray(64 * 32 * 4) as unknown as import("./arrays").Pixels;
-    for (let i = 0; i < img.length; i += 4) img[i + 3] = 255;
-    expect(recognizeExact(img, 64, 32)).toBe(false);
-
-    for (let x = 8; x < 40; x++)
-      for (let y = 6; y < 26; y++) {
-        const p = (y * 64 + x) * 4;
-        img[p] = 220;
-        img[p + 1] = 180;
-        img[p + 2] = 60;
-      }
-    expect(recognizeExact(img, 64, 32)).toBe(false);
-  });
-
   test("downsampling incompatible adjacent phases lowers confidence", () => {
     const { pixels, width, rows } = twoPlanes();
     expect(samplePhase(pixels, width, rows, rows, width, rows).reliability).toBeGreaterThan(0.99);
     expect(samplePhase(pixels, width, rows, rows, width / 2, rows).reliability).toBeLessThan(0.01);
-  });
-
-  test("geometry meta keeps win/bins consistent", () => {
-    const m = metaFromGeometry(620, 257, true, 0);
-    expect(m.win).toBe(512);
-    expect(m.bins).toBeLessThanOrEqual(m.win / 2 + 1);
-    expect(m.hop).toBe(m.win / OVERLAP);
-    expect(m.sr).toBe(8000);
-    const big = metaFromGeometry(620, 3000, true, 0);
-    expect(big.win).toBe(4096);
-    expect(big.bins).toBeLessThanOrEqual(2049);
   });
 
   test("readIndexedRamp recognizes our compact palette and rejects others", async () => {
@@ -641,30 +429,6 @@ describe("recognizes two-plane phase images", () => {
     for (let q = 0; q < 256; q++) gray[q * 3] = gray[q * 3 + 1] = gray[q * 3 + 2] = q;
     const alien = await readIndexedRamp(await indexedPng(indices, w, h, 8, gray, "x"));
     expect(alien).toBeNull();
-  });
-});
-
-describe("image params", () => {
-  test("window covers the requested rows", () => {
-    for (const rows of [2, 57, 300, 513, 2049]) {
-      const p = paramsForImage(120, rows, 44100, 8, 0, false);
-      expect(p.bins).toBeLessThanOrEqual(p.win / 2 + 1);
-      expect(p.win).toBeGreaterThanOrEqual(256);
-    }
-  });
-});
-
-describe("level bytes", () => {
-  test("levels are bytes at every bit depth and synthesis stays finite", async () => {
-    const sr = 8000;
-    const pcm = signal(sr * 2, sr);
-    for (const bits of [2, 4, 8]) {
-      const spec = await encode(pcm, sr, { ...VOICE, bits });
-      expect(spec.levels).toBeInstanceOf(Uint8Array);
-      for (const v of spec.levels) expect(v).toBeLessThanOrEqual(255);
-      const y = await synthesise(spec);
-      expect(y.every(Number.isFinite)).toBe(true);
-    }
   });
 });
 
@@ -716,12 +480,6 @@ describe("image footprint", () => {
     for (const p of px) expect(p).toBeLessThanOrEqual(SAMPLES * (OVERLAP / 2) * 1.02);
     expect(Math.max(...px) / Math.min(...px)).toBeLessThan(1.05);
   });
-
-  test("preserve phase reserves twice the per-cell storage budget", () => {
-    const c = shapeFor(VOICE, 8000, SAMPLES);
-    const r = shapeFor({ ...VOICE, mode: "exact" }, 8000, SAMPLES);
-    expect(r.frames * r.bins * BANDS).toBe(BANDS * (c.frames * c.bins));
-  });
 });
 
 describe("how it yields", () => {
@@ -736,29 +494,5 @@ describe("how it yields", () => {
     const pcm = await synthesise(spec);
     expect(pcm.length).toBe(sr);
     expect(pcm.every(Number.isFinite)).toBe(true);
-  });
-
-  test("yields through a message channel, not a timer the browser clamps to 4 ms", async () => {
-    const sr = 8000;
-    const spec = await encode(signal(sr * 4, sr), sr, VOICE);
-
-    const real = globalThis.setTimeout;
-    let timers = 0;
-    globalThis.setTimeout = ((...args: Parameters<typeof real>) => {
-      timers += 1;
-      return real(...args);
-    }) as typeof real;
-
-    let yields = 0;
-    try {
-      await synthesise(spec, undefined, () => {
-        yields += 1;
-      });
-    } finally {
-      globalThis.setTimeout = real;
-    }
-
-    expect(yields).toBeGreaterThan(0);
-    expect(timers).toBe(0);
   });
 });

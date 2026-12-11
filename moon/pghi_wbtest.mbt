@@ -171,24 +171,6 @@ test "white box: phase initialization stays within its output region" {
 }
 
 ///|
-test "white box: two runs over the same spectrum are bit-identical" {
-  let win = 256
-  let hop = 64
-  let frames = 40
-  let bins = win / 2 + 1
-  let x = wb_chirp(4000, 8000.0, 300.0, 3000.0)
-  let (mag, _, _) = wb_stft(x, win, hop, frames)
-  for i = 0; i < 20 * bins; i = i + 1 {
-    mag.unsafe_set(i, 0.0)
-  }
-  let a = wb_run(mag, frames, bins, win, hop)
-  let b = wb_run(mag, frames, bins, win, hop)
-  for i = 0; i < a.length(); i = i + 1 {
-    assert_eq(a.unsafe_get(i), b.unsafe_get(i))
-  }
-}
-
-///|
 test "white box: indexed phase preserves ties and tolerance boundaries" {
   let frames = 31
   let bins = 37

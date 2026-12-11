@@ -49,17 +49,15 @@ interface Kernel {
   dsp_stub_rows(): number;
   dsp_stub_sr(index: number): number;
   dsp_stub_win(index: number): number;
-  dsp_stub_paint_bytes(w: number): number;
   dsp_stub_luma_bytes(w: number): number;
   dsp_stub_decode_words(n: number): number;
   dsp_stub_fits(w: number): number;
-  dsp_stub_paint(handle: number, w: number, sr: number, win: number, exact: number): number;
   dsp_stub_luma(handle: number, w: number, sr: number, win: number, exact: number): number;
   dsp_stub_inset_luma(handle: number, w: number, frames: number, sr: number, win: number): number;
   dsp_stub_decode(handle: number, n: number): number;
 }
 
-export const ABI = 11;
+export const ABI = 12;
 
 const PROBE = 8;
 

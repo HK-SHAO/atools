@@ -10,7 +10,7 @@ Turn audio into a shareable spectrogram, or turn an image into sound. Files stay
 
 ## Try it
 
-Open or drop a file, or choose **Try demo** to start without one. Use **Play** to preview the audio. Click, tap, drag, or use the arrow keys on the spectrogram to seek.
+Open or drop a file, or choose **Try demo** to synthesize a music-box arrangement of *Ode to Joy* on your device. Use **Play** to preview the audio. Click, tap, drag, or use the arrow keys on the spectrogram to seek.
 
 - **Audio → PNG.** Open WAV, MP3, FLAC, Ogg Vorbis, Opus, AMR, AAC, or M4A with AAC or ALAC. Choose **Compact** for a smaller PNG or **Preserve phase** for a closer reconstruction. Keep the original PNG to retain phase.
 - **Video → PNG.** Open MP4, MOV, WebM, or MKV to use its primary audio track. Codec support varies by browser.

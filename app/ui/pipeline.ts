@@ -7,7 +7,7 @@ import type { Encode } from "../lib/params";
 import { slice } from "../lib/resample";
 import { Aborted, type Spectrum } from "../lib/spectrum";
 
-interface Converted {
+export interface Converted {
   spec: Spectrum;
   ref: Samples;
   image: Blob;
@@ -15,7 +15,14 @@ interface Converted {
 
 type WorkerConversion = Omit<Converted, "ref"> & { ref: Samples | null };
 
+interface DemoConversion extends Converted {
+  source: Audio;
+  enc: Encode;
+  note: string | null;
+}
+
 export type Job =
+  | { kind: "demo" }
   | { kind: "decodeAudio"; bytes: Uint8Array<ArrayBuffer>; head: string }
   | { kind: "readMedia"; file: Blob }
   | { kind: "convert"; pcm: Samples; from: number; to: number; enc: Encode; reuseSource: boolean }
@@ -28,10 +35,11 @@ type Progress = (value: number, phase?: Phase) => void;
 
 export type FromWorker =
   | { kind: "progress"; value: number; phase?: Phase }
-  | { kind: "done"; value: WorkerConversion | Decoded | Samples | Audio | LossRow[] | null }
+  | { kind: "done"; value: DemoConversion | WorkerConversion | Decoded | Samples | Audio | LossRow[] | null }
   | { kind: "error"; message: string };
 
 export interface Scope {
+  demo(onProgress?: Progress): Promise<DemoConversion>;
   decodeAudio(bytes: Uint8Array<ArrayBuffer>, head: string): Promise<Audio>;
   readMedia(file: Blob): Promise<Audio | null>;
   convert(
@@ -139,6 +147,7 @@ export function createScope(): Scope {
     });
 
   return {
+    demo: onProgress => send<DemoConversion>({ kind: "demo" }, onProgress),
     decodeAudio: (bytes, head) => send<Audio>({ kind: "decodeAudio", bytes, head }, undefined, [bytes.buffer]),
     readMedia: file => send<Audio | null>({ kind: "readMedia", file }),
     convert: async (source, from, to, enc, onProgress) => {

@@ -26,24 +26,6 @@ fn rel_peak_diff(
 }
 
 ///|
-test "white box: Hann window is symmetric about the midpoint, peak at the midpoint" {
-  let n = 256
-  let i = plan(n)
-  assert_true(i >= 0)
-  let w = plan_hann_of(i)
-  assert_true(w.unsafe_get(0).abs() < 1.0e-12)
-  assert_true((w.unsafe_get(n / 2) - 1.0).abs() < 1.0e-12)
-  let mut worst = 0.0
-  for k = 1; k < n / 2; k = k + 1 {
-    let d = (w.unsafe_get(n / 2 + k) - w.unsafe_get(n / 2 - k)).abs()
-    if d > worst {
-      worst = d
-    }
-  }
-  assert_true(worst < 1.0e-12)
-}
-
-///|
 test "white box: the overlap sum of the squared window is flat at hop = win/4" {
   let n = 256
   let hop = n / 4

@@ -92,9 +92,11 @@ export function Workbench({ project, onEnc, restore, stage, hint, onClear }: Pro
   const busy = stage !== null;
   const blocked = busy && stage.kind !== "restore";
   const sheet = useMemo(() => buildSheet(spec, 360), [spec]);
-  const prepare = useCallback(() => restore(spec), [restore, spec]);
-  const playback = usePlayback(spec, audio, prepare, blocked);
   const audioSource = project.kind === "audio" ? project : null;
+  const generated = audioSource?.source.generated === true;
+  const preview = generated ? audioSource.ref : audio;
+  const prepare = useCallback(() => restore(spec), [restore, spec]);
+  const playback = usePlayback(spec, preview, prepare, blocked);
   const audit = useAudit(audioSource?.ref ?? null, spec, audioSource?.image ?? null, name, busy, audioFine ? null : audio);
   const wav = useRef<{ pcm: Samples; blob: Blob } | null>(null);
   const pendingSave = useRef<AbortController | null>(null);
@@ -119,8 +121,8 @@ export function Workbench({ project, onEnc, restore, stage, hint, onClear }: Pro
     };
   }, [spec, stopSave]);
   useLayoutEffect(() => {
-    if (wav.current?.pcm !== audio) wav.current = null;
-  }, [audio]);
+    if (wav.current?.pcm !== preview) wav.current = null;
+  }, [preview]);
   useLayoutEffect(() => {
     if (!blocked || !pendingSave.current) return;
     stopSave();
@@ -133,7 +135,7 @@ export function Workbench({ project, onEnc, restore, stage, hint, onClear }: Pro
     pendingSave.current = task;
     setSave(null);
     try {
-      const pcm = audio ?? await prepare();
+      const pcm = preview ?? await prepare();
       if (!pcm || task.signal.aborted) return;
       if (wav.current?.pcm !== pcm) {
         setSave({ meta, kind: "packing" });
@@ -156,13 +158,13 @@ export function Workbench({ project, onEnc, restore, stage, hint, onClear }: Pro
   const verifyLabel = audit.loss
     ? audit.loss.some(row => row.kind === "original" && row.identical) ? "selfCheck" : "verifyDone"
     : audit.checking ? "cancel" : "verify";
-  const refineBlocked = audioFine || busy || audit.checking || hasStrongPhase(spec);
+  const refineBlocked = generated || audioFine || busy || audit.checking || hasStrongPhase(spec);
   const refine = (
     <button type="button" className="act refine-action"
       aria-disabled={refineBlocked} aria-live="polite" onClick={() => {
         if (!refineBlocked) void restore(spec, true);
       }}>
-      {t(audioFine ? "hintRefined" : "rebuildPhase")}
+      {t(generated ? "sourceAudio" : audioFine ? "hintRefined" : "rebuildPhase")}
     </button>
   );
 

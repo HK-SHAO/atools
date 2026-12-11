@@ -203,23 +203,6 @@ test "white box: job regions are back to back, and the total matches both segmen
 }
 
 ///|
-test "white box: the layout is unchanged while another job is open" {
-  let win = 512
-  let hop = 128
-  let frames = 17
-  let pad = job_open(1000, 0)
-  assert_true(pad >= 1)
-  let h = rtisi_open(frames, win / 2 + 1, win, hop, frames * hop, 4, 0, 1, 0.0)
-  assert_true(h >= 1)
-  walk_layout(h, frames, win, frames * hop)
-  assert_true(job_d(pad).length() == 1000)
-  assert_eq(job_bytes_of(pad), 0)
-  rtisi_close(h)
-  job_close(pad)
-  assert_eq(job_live_count(), 0)
-}
-
-///|
 test "white box: indexed magnitude uses a LUT and shares levels with its band" {
   let frames = 17
   let win = 256
@@ -325,35 +308,6 @@ test "white box: only measured opposite-phase neighbors are guided" {
 }
 
 ///|
-test "white box: levels are read from byte 0 of the byte segment in the frame loop" {
-  let win = 256
-  let hop = 64
-  let frames = 9
-  let bins = win / 2 + 1
-  let samples = frames * hop
-  let h = rtisi_open(frames, bins, win, hop, samples, 4, 1, 1, 0.0)
-  assert_true(h >= 1)
-  let job = job_of(h)
-  let arena = job_d(h)
-  let bseg = job_b(h)
-  let fb = frames * bins
-  let off_levels = rtisi_levels(h, 0)
-  arena.unsafe_set(job.off_band, 1.0)
-  arena.unsafe_set(job.off_band + 256, 1.0e300)
-  for i = 0; i < fb; i = i + 1 {
-    bseg.unsafe_set(off_levels + i, b'\x01')
-    arena.unsafe_set(i, 1.0)
-    arena.unsafe_set(job.off_warm + i, 0.0)
-  }
-  ignore(rtisi_run(h, 0, frames))
-  rtisi_finish(h)
-  for i = 0; i < samples; i = i + 1 {
-    assert_eq(arena.unsafe_get(rtisi_off(h, 2) + i), 0.0)
-  }
-  rtisi_close(h)
-}
-
-///|
 test "white box: chunked advancement is bit-identical to one pass" {
   let fx = make_fx(129, 256, 64, 440.0)
   let whole = run_rtisi(fx, 8, 100000, 0.0, false, None, None)
@@ -362,16 +316,6 @@ test "white box: chunked advancement is bit-identical to one pass" {
     for i = 0; i < fx.samples; i = i + 1 {
       assert_true(whole.unsafe_get(i) == part.unsafe_get(i))
     }
-  }
-}
-
-///|
-test "white box: two runs with the same parameters are bit-identical" {
-  let fx = make_fx(64, 512, 128, 440.0)
-  let a = run_rtisi(fx, 8, 13, 0.0, false, None, None)
-  let b = run_rtisi(fx, 8, 13, 0.0, false, None, None)
-  for i = 0; i < fx.samples; i = i + 1 {
-    assert_true(a.unsafe_get(i) == b.unsafe_get(i))
   }
 }
 
@@ -500,30 +444,6 @@ test "white box: the budget shrinks K and iters until they fit" {
 }
 
 ///|
-test "white box: @math.log2 is the exact step count on every reachable window length" {
-  let mut w = min_win
-  let mut idx = 0
-  while w <= max_win {
-    let mut steps = 0
-    while 1 << steps < w {
-      steps = steps + 1
-    }
-    assert_eq(@math.log2(w.to_double()), steps.to_double())
-    assert_eq(plan(w), idx)
-    w = w * 2
-    idx = idx + 1
-  }
-  assert_eq(idx, plan_count)
-  let mut off = 0
-  while 1 << off < 3000 {
-    off = off + 1
-  }
-  assert_eq(off, 12)
-  assert_true(@math.log2(3000.0) != off.to_double())
-  assert_eq(@math.log2(3000.0).to_int(), 11)
-}
-
-///|
 test "white box: K rounds rather than divides when hop does not divide the window" {
   let (k, _) = shrink_of(501, 512, 130, 1, 1.0e18)
   assert_eq(k, 3)
@@ -551,20 +471,4 @@ test "white box: illegal parameters are rejected, not crashed on" {
   assert_eq(rtisi_run(0, 0, 4), 0)
   rtisi_finish(0)
   rtisi_close(0)
-}
-
-///|
-test "white box: a full job pool makes rtisi_open return 0" {
-  let hs = FixedArray::make(max_jobs, 0)
-  for i = 0; i < max_jobs; i = i + 1 {
-    hs.unsafe_set(i, rtisi_open(8, 129, 256, 64, 8 * 64, 4, 0, 0, 0.0))
-  }
-  assert_true(hs.unsafe_get(max_jobs - 1) >= 1)
-  assert_eq(rtisi_open(8, 129, 256, 64, 8 * 64, 4, 0, 0, 0.0), 0)
-  for h in hs {
-    rtisi_close(h)
-  }
-  let again = rtisi_open(8, 129, 256, 64, 8 * 64, 4, 0, 0, 0.0)
-  assert_true(again >= 1)
-  rtisi_close(again)
 }

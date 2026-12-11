@@ -1,17 +1,16 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import DEMO_URL from "../assets/demo.ogg";
 import { decodeAudioFile, isMediaContainer, MAX_AUDIO_BYTES, sniffFileAudio, type Decoded } from "../lib/audio";
 import type { Samples } from "../lib/arrays";
 import { downloadName, sniff } from "../lib/container";
 import { t, type Key } from "../lib/i18n";
-import { VOICE, clampEncode, sourceSr, type Encode } from "../lib/params";
+import { VOICE, type Encode } from "../lib/params";
 import { MAX_IMAGE_BYTES } from "../lib/png";
-import { resampledLength, sampleRange } from "../lib/resample";
-import { Aborted, fitEncode, type Spectrum } from "../lib/spectrum";
-import { createScope } from "./pipeline";
+import { Aborted, planEncode, type Spectrum } from "../lib/spectrum";
+import { createScope, type Converted } from "./pipeline";
 
 interface AudioSource extends Decoded {
   name: string;
+  generated?: true;
 }
 
 interface Output {
@@ -25,7 +24,7 @@ export type Project = Output & (
   | { kind: "image"; source: { name: string } }
 );
 
-type StageKind = "open" | "convert" | "restore" | "refine";
+type StageKind = "open" | "demo" | "convert" | "restore" | "refine";
 export type Stage = { kind: StageKind; value: number | null } | null;
 export type SetEncode = (next: Encode | ((current: Encode) => Encode)) => void;
 
@@ -49,6 +48,14 @@ interface Result {
 
 const INITIAL: View = { project: null, stage: null, error: null, hint: null };
 const IMAGE_EXT = /\.(png|jpe?g|jpe|webp|gif|bmp|avif)$/i;
+
+function audioResult(source: AudioSource, enc: Encode, { spec, ref, image }: Converted, hint: string | null): Result {
+  return {
+    project: { kind: "audio", source, spec, ref, image, imageName: downloadName(source.name, spec.meta),
+      audio: null, audioFine: false, enc },
+    hint,
+  };
+}
 
 export function useStudio() {
   const [io] = useState(createScope);
@@ -134,25 +141,16 @@ export function useStudio() {
     return op.restore;
   }, [begin, complete, io, report]);
 
+  const conversionProgress = useCallback((op: Operation) => (value: number, phase?: "encode" | "pack") => {
+    if (phase !== "pack") report(op, value * 0.9);
+  }, [report]);
+
   const convert = useCallback(async (op: Operation, source: AudioSource, requested: Encode): Promise<Result> => {
     op.controller.signal.throwIfAborted();
-    const [start, end] = sampleRange(source.pcm.length, source.sr, requested.start, requested.end);
-    if (end <= start) throw new Error(t("errRange"));
-    const nativeRate = sourceSr(source.sr);
-    const { enc, note } = fitEncode(
-      clampEncode(requested, nativeRate), nativeRate, resampledLength(end - start, source.sr, nativeRate),
-    );
-    const { spec, ref, image } = await io.convert(source.pcm, source.sr, enc.sr || nativeRate, enc, (value, phase) => {
-      if (phase !== "pack") report(op, value * 0.9);
-    });
-    return {
-      project: {
-        kind: "audio", source, spec, ref, image, imageName: downloadName(source.name, spec.meta),
-        audio: null, audioFine: false, enc,
-      },
-      hint: note,
-    };
-  }, [io, report]);
+    const { enc, note, to } = planEncode(requested, source.sr, source.pcm.length);
+    const output = await io.convert(source.pcm, source.sr, to, enc, conversionProgress(op));
+    return audioResult(source, enc, output, note);
+  }, [conversionProgress, io]);
 
   const apply: SetEncode = useCallback(change => {
     const project = latest.current.project;
@@ -219,16 +217,12 @@ export function useStudio() {
   }, [begin, complete, io, loadAudio]);
 
   const demo = useCallback(() => {
-    const op = begin("open");
+    const op = begin("demo");
     return complete(op, "errDemo", async () => {
-      const signal = op.controller.signal;
-      const res = await fetch(DEMO_URL, { signal });
-      if (!res.ok) throw new Error(t("errDemo"));
-      const blob = await res.blob();
-      signal.throwIfAborted();
-      return loadAudio(op, blob, "demo");
+      const result = await io.demo(conversionProgress(op));
+      return audioResult({ ...result.source, name: t("demoTitle"), generated: true }, result.enc, result, result.note);
     });
-  }, [begin, complete, loadAudio]);
+  }, [begin, complete, conversionProgress, io]);
 
   const clear = useCallback(() => {
     stop(true);

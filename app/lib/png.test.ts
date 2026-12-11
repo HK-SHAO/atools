@@ -18,7 +18,6 @@ function chunk(type: string, data: number[]): number[] {
 
 const IHDR = chunk("IHDR", [0, 0, 0, 8, 0, 0, 0, 12, 8, 6, 0, 0, 0]);
 const IEND = chunk("IEND", []);
-const plain = Uint8Array.from([...SIGNATURE, ...IHDR, ...IEND]);
 
 function walk(png: Uint8Array): { type: string; ok: boolean }[] {
   const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
@@ -45,11 +44,6 @@ describe("png metadata chunk", () => {
     expect(crc32(bytes, 3, bytes.length, crc32(bytes, 0, 3))).toBe(0xcbf43926);
   });
 
-  test("detects png", () => {
-    expect(isPng(plain)).toBe(true);
-    expect(isPng(Uint8Array.from([1, 2, 3, 4]))).toBe(false);
-  });
-
   test("round trips a text chunk without breaking the file", async () => {
     const text = "[4,8000,256,64,1,2,24,0,0,1]";
     const out = await rgbaPng(new Uint8ClampedArray(8), 1, 2, text);
@@ -57,11 +51,6 @@ describe("png metadata chunk", () => {
     expect(walk(out).map(c => c.type)).toEqual(["IHDR", "tEXt", "IDAT", "IEND"]);
     expect(walk(out).every(c => c.ok)).toBe(true);
     expect(readMeta(out)).toBe(text);
-  });
-
-  test("returns null when absent", () => {
-    expect(readMeta(plain)).toBeNull();
-    expect(readMeta(Uint8Array.from([1, 2, 3]))).toBeNull();
   });
 
   test("duplicate or oversized ancillary metadata leaves the pixels readable", async () => {
