@@ -16,7 +16,6 @@ const en = {
   pickFile: "Open file",
 
   aboutSummary: "Keep the original PNG for the closest audio reconstruction.",
-  credit: "{name} created by",
   source: "Source",
   dspPackage: "DSP package",
   licenses: "Licenses",
@@ -130,7 +129,6 @@ const zh: Record<Key, string> = {
   pickFile: "打开文件",
 
   aboutSummary: "保留 PNG 原图，可以更准确地还原声音。",
-  credit: "{name} 作者",
   source: "源代码",
   dspPackage: "DSP 模块",
   licenses: "第三方许可",

@@ -56,6 +56,15 @@ test("keeps navigation and dialog focus usable at 200% text size", async ({ page
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(about).toBeFocused();
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  const footer = page.getByRole("contentinfo");
+  await expect(footer).toContainText("© 2026 烧风 HK-SHAO");
+  const license = footer.getByRole("link", { name: "GPL-3.0-only", exact: true });
+  await license.scrollIntoViewIfNeeded();
+  await expect(license).toBeInViewport({ ratio: 1 });
+  expect((await license.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
 });
 
 test("commits a horizontal touch scrub, handles cancellation, and allows vertical scrolling", async ({ browserName, context, page, site }) => {

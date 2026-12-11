@@ -6,7 +6,7 @@ import { L, test } from "./browser.ts";
 
 test.use({ basePath: "/tools/spectrum/" });
 
-test("keeps a mounted PWA and its Skill available offline across an update", async ({ site, page, context }) => {
+test("keeps a mounted PWA and its documents available offline across an update", async ({ site, page, context }) => {
   const base = new URL(site.url);
   const prefix = `atools:${new URL("sw.js", base).pathname}:`;
   const unrelated = ["atools:/sw.js:other", `${prefix}/sw.js:other`, "other-app"];
@@ -80,6 +80,14 @@ test("keeps a mounted PWA and its Skill available offline across an update", asy
   await expect(next).toHaveURL(`${base.href}?source=offline`);
   await expect(next.locator('meta[name="release"]')).toHaveAttribute("content", "next");
   expect(await next.evaluate(() => caches.keys())).not.toContain(current);
+
+  const license = next.getByRole("contentinfo").getByRole("link", { name: "GPL-3.0-only", exact: true });
+  const licenseURL = new URL("LICENSE", base).href;
+  expect(await license.evaluate((link: HTMLAnchorElement) => link.href)).toBe(licenseURL);
+  const [licenseText, thirdPartyText] = await next.evaluate(async urls => Promise.all(urls.map(async url =>
+    (await fetch(url)).text())), [licenseURL, new URL("THIRD_PARTY_LICENSES.md", base).href]);
+  expect(licenseText).toBe(await readFile(new URL("../LICENSE", import.meta.url), "utf8"));
+  expect(thirdPartyText).toContain("# Third-party licenses");
 
   await next.getByRole("button", { name: L.demo }).click();
   await expect(next.getByRole("heading", { name: L.demoTitle, exact: true })).toBeVisible();

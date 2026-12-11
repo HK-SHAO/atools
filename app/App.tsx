@@ -1,4 +1,5 @@
 import { useRef } from "react";
+import { COPYRIGHT_YEAR, CREDIT_AUTHOR, PROJECT_LICENSE, PROJECT_LICENSE_URL } from "./credit";
 import { t } from "./lib/i18n";
 import { About } from "./ui/About";
 import { StatusNote } from "./ui/StatusNote";
@@ -71,6 +72,14 @@ export function App() {
             </section>
           )}
         </main>
+
+        <footer className="site-footer">
+          <small>
+            © {COPYRIGHT_YEAR}{" "}
+            <a href={CREDIT_AUTHOR.url} target="_blank" rel="noreferrer">{CREDIT_AUTHOR.name}</a>
+          </small>
+          <a href={PROJECT_LICENSE_URL} target="_blank" rel="license noreferrer">{PROJECT_LICENSE}</a>
+        </footer>
       </div>
     </div>
   );

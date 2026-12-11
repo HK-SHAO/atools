@@ -3,8 +3,6 @@ import { readdir, readFile } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import { build, type Plugin } from "vite";
 
-const nonRuntime = new Set(["_headers", "LICENSE", "THIRD_PARTY_LICENSES.md"]);
-
 export function pwa(): Plugin {
   let source: string;
   let outDir: string;
@@ -35,7 +33,7 @@ export function pwa(): Plugin {
         define: {
           PRECACHE: JSON.stringify({
             version,
-            files: files.filter(([file]) => !nonRuntime.has(file)),
+            files: files.filter(([file]) => file !== "_headers"),
           }),
         },
         build: {

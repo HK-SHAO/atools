@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { CREDIT_AUTHOR, CREDIT_NAME } from "../credit";
+import { CREDIT_NAME } from "../credit";
 import { t } from "../lib/i18n";
 
 const REPO = import.meta.env.VITE_SOURCE_URL || "https://github.com/HK-SHAO/atools";
@@ -31,10 +31,7 @@ export function About() {
           </button>
         </div>
         <p>{t("aboutSummary")}</p>
-        <p>
-          {t("credit", { name: CREDIT_NAME })}{" "}
-          <a href={CREDIT_AUTHOR.url} target="_blank" rel="noreferrer">{CREDIT_AUTHOR.name}</a>
-        </p>
+        <p>{CREDIT_NAME}</p>
         <div className="actions about-links">
           <a href={REPO} target="_blank" rel="noreferrer">{t("source")}</a>
           <a href={DSP_PACKAGE} target="_blank" rel="noreferrer">{t("dspPackage")}</a>

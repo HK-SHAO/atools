@@ -4,6 +4,9 @@
 
 .shell {
   container: shell / inline-size;
+  display: flex;
+  flex-direction: column;
+  min-block-size: 100svh;
   width: min(100%, 84rem);
   margin-inline: auto;
   padding:
@@ -101,6 +104,34 @@ main:has(.welcome) {
   color: var(--muted);
   text-wrap: pretty;
 }
+
+.site-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: var(--space-4);
+  margin-block-start: auto;
+  padding-block-start: var(--space-2);
+  border-block-start: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.site-footer small {
+  font-size: inherit;
+}
+
+.site-footer a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--control-size);
+  max-inline-size: 100%;
+  color: inherit;
+  text-underline-offset: 0.2em;
+}
+
 .app[data-dragging] :is(.welcome, .preview) {
   outline: 2px solid var(--focus);
   outline-offset: 3px;
