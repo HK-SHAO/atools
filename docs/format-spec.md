@@ -2,6 +2,8 @@
 
 Spectrum writes indexed PNG for Compact and 16-bit truecolor PNG for Preserve phase. Both are standard [PNG](https://www.w3.org/TR/png-3/) images.
 
+For prompts, a phase-preserving reference PNG, and an offline magnitude renderer, see the [Spectrum Image skill](../app/public/skills/spectrum-image/SKILL.md). Regenerate the reference from the built-in music-box demo with `node scripts/render-skill-example.ts`.
+
 ## Geometry
 
 One logical column represents a frame. One row represents a frequency bin, with DC at the bottom and high frequencies at the top. New exports use `repeat = ceil(320 / frames)` identical pixel columns per frame and are `frames * repeat` pixels wide. Cell `(f, k)` starts at pixel `(f * repeat, bins - 1 - k)`. Earlier exports use `repeat = 1`.

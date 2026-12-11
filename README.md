@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/HK-SHAO/atools/actions/workflows/ci.yml/badge.svg)](https://github.com/HK-SHAO/atools/actions/workflows/ci.yml)
 
-[Open Spectrum](https://atools.shao.fun/) · [Agent Skill](https://atools.shao.fun/skills/spectrum/SKILL.md) · [DSP on Mooncakes](https://mooncakes.io/docs/HK-SHAO/dsp) · [简体中文](README.zh-CN.md)
+[Open Spectrum](https://atools.shao.fun/) · [Agent Skills](#agent-skills) · [DSP on Mooncakes](https://mooncakes.io/docs/HK-SHAO/dsp) · [简体中文](README.zh-CN.md)
 
 Turn audio into a shareable spectrogram, or turn an image into sound. Files stay on your device. Spectrum works offline once its cache is ready.
 
@@ -16,9 +16,11 @@ Open or drop a file, or choose **Try demo** to synthesize a music-box arrangemen
 - **Video → PNG.** Open MP4, MOV, WebM, or MKV to use its primary audio track. Codec support varies by browser.
 - **Image → WAV.** Open PNG, JPEG, or WebP to hear it as sound and save a mono 24-bit WAV.
 
-## Agent Skill
+## Agent Skills
 
-Save the skill as `spectrum/SKILL.md` in your agent's skills directory. Try asking your browser-capable agent to convert `voice.wav` to a phase-preserving PNG and save the reconstructed WAV. [Download SKILL.md](https://atools.shao.fun/skills/spectrum/SKILL.md)
+Save the Spectrum skill as `spectrum/SKILL.md` in your agent's skills directory. Try asking your browser-capable agent to convert `voice.wav` to a phase-preserving PNG and save the reconstructed WAV. [Spectrum skill](https://atools.shao.fun/skills/spectrum/SKILL.md)
+
+Generate importable spectrograms from a description using a prompt, reference images, or a standalone offline renderer. [Spectrum Image skill](https://atools.shao.fun/skills/spectrum-image/SKILL.md)
 
 ## Development
 

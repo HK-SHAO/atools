@@ -24,6 +24,8 @@ Keep the exported PNG for a phase-preserving round trip. Image edits can damage 
 
 Open a PNG, JPEG, or WebP. Spectrum can also interpret ordinary images as spectrograms. Pay attention to any notices about inferred parameters or damaged phase.
 
+To author a new spectrogram from a description, use the [Spectrum Image skill](https://atools.shao.fun/skills/spectrum-image/SKILL.md).
+
 - **Play** previews the reconstruction. Click, tap, drag, or use the arrow keys on **Playback position** to seek. **Pause** stops playback at the current position.
 - Select **Save WAV** once and wait for the download. Spectrum reconstructs the audio on demand and saves mono 24-bit PCM. Capture the download before clicking in automation so the browser can deliver the file to the requested location.
 - For a higher-quality reconstruction when phase is missing or incomplete, select **Refine audio** when available. It is next to **Save WAV** for image inputs and under **Quality** for audio inputs. Wait for **Audio refined** before playing or saving the new result.

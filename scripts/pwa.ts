@@ -33,7 +33,8 @@ export function pwa(): Plugin {
         define: {
           PRECACHE: JSON.stringify({
             version,
-            files: files.filter(([file]) => file !== "_headers"),
+            files: files.filter(([file]) =>
+              file !== "_headers" && !file.startsWith("skills/spectrum-image/assets/")),
           }),
         },
         build: {

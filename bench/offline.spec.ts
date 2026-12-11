@@ -35,6 +35,8 @@ test("keeps a mounted PWA and its documents available offline across an update",
   const assets = await page.evaluate(async key => (await (await caches.open(key)).keys()).map(request =>
     new URL(request.url).pathname), current!);
   expect(assets.filter(path => audioFiles.test(path))).toEqual([]);
+  expect(assets).toContain(new URL("skills/spectrum-image/SKILL.md", base).pathname);
+  expect(assets).not.toContain(new URL("skills/spectrum-image/assets/ode-to-joy.png", base).pathname);
 
   const skillURL = new URL("skills/spectrum/SKILL.md", base).href;
   const skillSource = await readFile(new URL("../app/public/skills/spectrum/SKILL.md", import.meta.url), "utf8");

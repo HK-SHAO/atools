@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/HK-SHAO/atools/actions/workflows/ci.yml/badge.svg)](https://github.com/HK-SHAO/atools/actions/workflows/ci.yml)
 
-[打开留声](https://atools.shao.fun/) · [Agent 技能](https://atools.shao.fun/skills/spectrum/SKILL.md) · [Mooncakes DSP 模块](https://mooncakes.io/docs/HK-SHAO/dsp) · [English](README.md)
+[打开留声](https://atools.shao.fun/) · [Agent 技能](#agent-技能) · [Mooncakes DSP 模块](https://mooncakes.io/docs/HK-SHAO/dsp) · [English](README.md)
 
 把声音变成可分享的频谱图，也可以把图片还原成声音。文件只在本机处理，离线缓存就绪后无需联网。
 
@@ -18,7 +18,9 @@
 
 ## Agent 技能
 
-将技能文件保存到 Agent 技能目录下的 `spectrum/SKILL.md`。可以让能操作浏览器的 Agent 把 `voice.wav` 转成保留相位的 PNG，再保存还原出的 WAV。[下载 SKILL.md](https://atools.shao.fun/skills/spectrum/SKILL.md)
+将留声转换技能保存到 Agent 技能目录下的 `spectrum/SKILL.md`。可以让能操作浏览器的 Agent 把 `voice.wav` 转成保留相位的 PNG，再保存还原出的 WAV。[留声转换技能](https://atools.shao.fun/skills/spectrum/SKILL.md)
+
+用生图提示词、参考图或独立离线脚本，从描述生成可导入的频谱图。[频谱生图技能](https://atools.shao.fun/skills/spectrum-image/SKILL.md)
 
 ## 本地开发
 
