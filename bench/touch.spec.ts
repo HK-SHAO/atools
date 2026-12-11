@@ -47,8 +47,10 @@ test("keeps navigation and dialog focus usable at 200% text size", async ({ page
   await about.tap();
   const dialog = page.getByRole("dialog", { name: L.about });
   const heading = dialog.getByRole("heading", { name: L.about });
+  const dsp = dialog.getByRole("link", { name: L.dspPackage, exact: true });
   await expect(dialog).toBeInViewport({ ratio: 1 });
   await expect(heading).toBeFocused();
+  await expect(dsp).toHaveAttribute("href", "https://mooncakes.io/docs/HK-SHAO/dsp");
   expect(await dialog.evaluate(el => ({ scroll: el.scrollTop, overflow: el.scrollWidth - el.clientWidth })))
     .toEqual({ scroll: 0, overflow: 0 });
   await page.keyboard.press("Escape");

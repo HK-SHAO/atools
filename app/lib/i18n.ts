@@ -18,6 +18,7 @@ const en = {
   aboutSummary: "Keep the original PNG for the closest audio reconstruction.",
   credit: "{name} created by",
   source: "Source",
+  dspPackage: "DSP package",
   licenses: "Licenses",
   close: "Close",
 
@@ -131,6 +132,7 @@ const zh: Record<Key, string> = {
   aboutSummary: "保留 PNG 原图，可以更准确地还原声音。",
   credit: "{name} 作者",
   source: "源代码",
+  dspPackage: "DSP 模块",
   licenses: "第三方许可",
   close: "关闭",
 

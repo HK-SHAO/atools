@@ -3,6 +3,7 @@ import { CREDIT_AUTHOR, CREDIT_NAME } from "../credit";
 import { t } from "../lib/i18n";
 
 const REPO = import.meta.env.VITE_SOURCE_URL || "https://github.com/HK-SHAO/atools";
+const DSP_PACKAGE = "https://mooncakes.io/docs/HK-SHAO/dsp";
 
 export function About() {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -36,6 +37,7 @@ export function About() {
         </p>
         <div className="actions about-links">
           <a href={REPO} target="_blank" rel="noreferrer">{t("source")}</a>
+          <a href={DSP_PACKAGE} target="_blank" rel="noreferrer">{t("dspPackage")}</a>
           {import.meta.env.PROD && (
             <a href={`${import.meta.env.BASE_URL}THIRD_PARTY_LICENSES.md`} target="_blank" rel="noreferrer">{t("licenses")}</a>
           )}

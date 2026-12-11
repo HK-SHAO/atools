@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/HK-SHAO/atools/actions/workflows/ci.yml/badge.svg)](https://github.com/HK-SHAO/atools/actions/workflows/ci.yml)
 
-[打开留声](https://atools.shao.fun/) · [Agent 技能](https://atools.shao.fun/skills/spectrum/SKILL.md) · [English](README.md)
+[打开留声](https://atools.shao.fun/) · [Agent 技能](https://atools.shao.fun/skills/spectrum/SKILL.md) · [Mooncakes DSP 模块](https://mooncakes.io/docs/HK-SHAO/dsp) · [English](README.md)
 
 把声音变成可分享的频谱图，也可以把图片还原成声音。文件只在本机处理，离线缓存就绪后无需联网。
 

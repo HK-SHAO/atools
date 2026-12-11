@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/HK-SHAO/atools/actions/workflows/ci.yml/badge.svg)](https://github.com/HK-SHAO/atools/actions/workflows/ci.yml)
 
-[Open Spectrum](https://atools.shao.fun/) · [Agent Skill](https://atools.shao.fun/skills/spectrum/SKILL.md) · [简体中文](README.zh-CN.md)
+[Open Spectrum](https://atools.shao.fun/) · [Agent Skill](https://atools.shao.fun/skills/spectrum/SKILL.md) · [DSP on Mooncakes](https://mooncakes.io/docs/HK-SHAO/dsp) · [简体中文](README.zh-CN.md)
 
 Turn audio into a shareable spectrogram, or turn an image into sound. Files stay on your device. Spectrum works offline once its cache is ready.
 

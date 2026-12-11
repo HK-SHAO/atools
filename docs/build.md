@@ -40,3 +40,15 @@ The AAC dependency is patched to use FAAD2 2.11.4. To regenerate the payload, ac
 1. Update the version in `package.json` and move the `Unreleased` entries in [`CHANGELOG.md`](../CHANGELOG.md) under that version. Run the [local checks](../bench/README.md) for the release commit.
 2. Create and push an annotated `v<version>` tag for that commit. The tagged CI run verifies the version, builds the site with a source link pinned to the commit, and uploads the static archive and `SHA256SUMS`.
 3. Download the artifact and check it with `sha256sum -c SHA256SUMS` or `shasum -a 256 -c SHA256SUMS`. Extract it into an empty `dist/`, smoke-test it with `pnpm preview`, and attach the archive and checksum when publishing the [GitHub release](https://github.com/HK-SHAO/atools/releases). To deploy those verified files to Cloudflare, run `pnpm exec wrangler deploy --config cloudflare/wrangler.jsonc`.
+
+## Mooncakes releases
+
+[HK-SHAO/dsp](https://mooncakes.io/docs/HK-SHAO/dsp) ships the MoonBit source from `moon/` and has its own version in `moon/moon.mod`. Validate the module and review the archive with the pinned toolchain before publishing. Run `moon login` if the publishing account is signed out.
+
+```sh
+moon_sdk=$(bash scripts/install-moon.sh)
+export MOON_TOOLCHAIN_ROOT="$moon_sdk"
+"$moon_sdk/bin/moon" -C moon package --list
+"$moon_sdk/bin/moon" -C moon publish --dry-run
+"$moon_sdk/bin/moon" -C moon publish
+```

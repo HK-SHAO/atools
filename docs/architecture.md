@@ -24,4 +24,4 @@ The service worker verifies each precached response against the build. It opens 
 | `scripts/` | MoonBit and production build integration |
 | `bench/` | Quality, performance, and browser checks |
 
-See the [format specification](format-spec.md) for interoperability and the [algorithms](algorithms.md) for implementation trade-offs.
+See the [format specification](format-spec.md) for interoperability and the [algorithms](algorithms.md) for implementation trade-offs. The kernel's package and API are available on [Mooncakes](https://mooncakes.io/docs/HK-SHAO/dsp).
