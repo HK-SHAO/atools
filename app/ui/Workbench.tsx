@@ -97,6 +97,7 @@ export function Workbench({ project, onEnc, restore, stage, hint, onClear }: Pro
   const preview = generated ? audioSource.ref : audio;
   const prepare = useCallback(() => restore(spec), [restore, spec]);
   const playback = usePlayback(spec, preview, prepare, blocked);
+  const totalTime = clock(duration);
   const audit = useAudit(audioSource?.ref ?? null, spec, audioSource?.image ?? null, name, busy, audioFine ? null : audio);
   const wav = useRef<{ pcm: Samples; blob: Blob } | null>(null);
   const pendingSave = useRef<AbortController | null>(null);
@@ -180,6 +181,7 @@ export function Workbench({ project, onEnc, restore, stage, hint, onClear }: Pro
                 className="act play"
                 onClick={playback.toggle}
                 disabled={duration <= 0 || blocked}
+                aria-label={t(playback.playing ? "pause" : "play")}
               >
                 <svg className="ico" viewBox="0 0 24 24" aria-hidden="true">
                   {playback.playing ? (
@@ -188,11 +190,12 @@ export function Workbench({ project, onEnc, restore, stage, hint, onClear }: Pro
                     <path d="M8 5.5 18.5 12 8 18.5Z" fill="currentColor" stroke="none" />
                   )}
                 </svg>
-                {playback.playing ? t("pause") : t("play")}
               </button>
-              <p className="time">
-                <span ref={playback.timeRef}>0:00</span>
-                <span className="muted"> / {clock(duration)}</span>
+              <p className="time" dir="ltr">
+                <span className="elapsed" data-total={totalTime}>
+                  <span ref={playback.timeRef}>{clock(0, duration)}</span>
+                </span>{" "}
+                <span className="muted">/ {totalTime}</span>
               </p>
             </div>
             <button type="button" className="act quiet" onClick={onClear}>{t("clear")}</button>

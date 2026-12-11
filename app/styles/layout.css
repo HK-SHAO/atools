@@ -18,8 +18,6 @@
 
 .head,
 .toolbar,
-.project-tools,
-.transport,
 .actions {
   display: flex;
   flex-wrap: wrap;

@@ -8,12 +8,27 @@ test("seeks and controls playback by touch in a narrow viewport", async ({ page,
   const track = timeline(page);
   const play = page.getByRole("button", { name: L.play, exact: true });
   const pause = page.getByRole("button", { name: L.pause, exact: true });
+  const time = page.locator(".time");
+  const clear = page.getByRole("button", { name: L.clear, exact: true });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
 
+  const initialReadout = await time.innerText();
   await page.locator(".spec").tap({ position: { x: 45, y: 30 } });
   await expect(track).not.toHaveValue("0");
-  await expect(play).toBeVisible();
+  await expect(time).not.toHaveText(initialReadout);
+  await play.scrollIntoViewIfNeeded();
+  const button = (await play.boundingBox())!;
+  const readout = (await time.boundingBox())!;
+  const trailing = (await clear.boundingBox())!;
+  expect(readout.x).toBeGreaterThanOrEqual(button.x + button.width);
+  expect(trailing.x).toBeGreaterThanOrEqual(readout.x + readout.width);
+  expect(Math.abs(readout.y + readout.height / 2 - button.y - button.height / 2)).toBeLessThanOrEqual(1);
+  expect(Math.abs(trailing.y + trailing.height / 2 - button.y - button.height / 2)).toBeLessThanOrEqual(1);
+
   await play.tap();
+  await expect(pause).toBeVisible();
+  expect(await pause.boundingBox()).toEqual(button);
+  expect(await time.boundingBox()).toEqual(readout);
   await pause.tap();
   await expect(play).toBeVisible();
 });

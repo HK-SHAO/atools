@@ -22,6 +22,13 @@
   container-type: inline-size;
 }
 
+@container shell (inline-size < 23rem) {
+  .preview,
+  .settings {
+    padding-inline: min(var(--space-4), 16px);
+  }
+}
+
 .project-head {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -35,16 +42,37 @@
 }
 
 .project-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
   min-inline-size: 0;
-  justify-content: space-between;
+}
+
+.project-tools > .quiet {
+  margin-inline-start: auto;
 }
 
 .transport {
-  gap: var(--space-1) var(--space-3);
+  display: flex;
+  align-items: center;
+  gap: clamp(6px, 2.5cqi, var(--space-3));
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
 
 .play {
-  min-width: min(100%, 6.5rem);
+  flex: none;
+  inline-size: 44px;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  padding: 0;
+  color: var(--accent);
+}
+
+.play .ico {
+  inline-size: 22px;
+  block-size: 22px;
 }
 
 .time,
@@ -53,7 +81,45 @@
 }
 
 .time {
-  white-space: nowrap;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.35em;
+  min-inline-size: 0;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.time > span {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.elapsed {
+  display: inline-grid;
+  font-weight: 580;
+}
+
+.elapsed::before,
+.elapsed > span {
+  grid-area: 1 / 1;
+}
+
+.elapsed::before {
+  content: attr(data-total);
+  visibility: hidden;
+}
+
+@container (inline-size >= 28rem) {
+  .project-head {
+    grid-template-columns: minmax(0, 1fr) max-content;
+    align-items: center;
+    column-gap: var(--space-4);
+  }
+
+  .project-tools {
+    flex-wrap: nowrap;
+  }
 }
 
 .facts {
@@ -95,21 +161,6 @@
 
 @media (orientation: landscape) and (max-height: 32rem) {
   .preview { gap: var(--space-3); }
-
-  @container (inline-size >= 27rem) {
-    .project-head {
-      grid-template-columns: minmax(0, 1fr) max-content;
-      align-items: center;
-      column-gap: var(--space-4);
-    }
-
-    .project-tools,
-    .transport {
-      flex-wrap: nowrap;
-    }
-
-    .play { min-width: 6.5rem; }
-  }
 }
 
 .quality {
