@@ -17,6 +17,7 @@ type WorkerConversion = Omit<Converted, "ref"> & { ref: Samples | null };
 
 export type Job =
   | { kind: "decodeAudio"; bytes: Uint8Array<ArrayBuffer>; head: string }
+  | { kind: "readMedia"; file: Blob }
   | { kind: "convert"; pcm: Samples; from: number; to: number; enc: Encode; reuseSource: boolean }
   | { kind: "synthesise"; spec: Spectrum; fine: boolean }
   | { kind: "readImage"; file: Blob; name: string }
@@ -27,11 +28,12 @@ type Progress = (value: number, phase?: Phase) => void;
 
 export type FromWorker =
   | { kind: "progress"; value: number; phase?: Phase }
-  | { kind: "done"; value: WorkerConversion | Decoded | Samples | Audio | LossRow[] }
+  | { kind: "done"; value: WorkerConversion | Decoded | Samples | Audio | LossRow[] | null }
   | { kind: "error"; message: string };
 
 export interface Scope {
   decodeAudio(bytes: Uint8Array<ArrayBuffer>, head: string): Promise<Audio>;
+  readMedia(file: Blob): Promise<Audio | null>;
   convert(
     pcm: Samples,
     from: number,
@@ -138,6 +140,7 @@ export function createScope(): Scope {
 
   return {
     decodeAudio: (bytes, head) => send<Audio>({ kind: "decodeAudio", bytes, head }, undefined, [bytes.buffer]),
+    readMedia: file => send<Audio | null>({ kind: "readMedia", file }),
     convert: async (source, from, to, enc, onProgress) => {
       const pcm = slice(source, from, enc.start, enc.end);
       const reuseSource = pcm === source;

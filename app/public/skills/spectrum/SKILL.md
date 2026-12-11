@@ -32,6 +32,6 @@ Open a PNG, JPEG, or WebP. Spectrum can also interpret ordinary images as spectr
 
 For audio inputs, open **Quality** and choose **Verify PNG** to check the current export. **PNG intact** means the original PNG retained the encoded spectrum and metadata. The table compares reconstructed audio for the original PNG and supported edits such as JPEG conversion or downscaling. Round trips reconstruct mono audio and can differ from the original recording.
 
-Audio and image files must be at most 64 MiB. Images must also fit within 24 megapixels and 65,535 pixels per side. Audio inputs include WAV, MP3, FLAC, Ogg Vorbis, Opus, and AMR. AAC and ALAC depend on browser decoders. Check conversion notices for automatic sample-rate or duration changes. **Cancel** stops the current operation, and **Clear** closes the current project.
+Audio inputs include WAV, MP3, FLAC, Ogg Vorbis, Opus, AMR, AAC, and M4A with AAC or ALAC. Open MP4, MOV, WebM, or MKV directly to convert the primary audio track. Containers read by byte range can be up to 1 GiB. Other files, including ALAC files decoded in software, are capped at 64 MiB. Images must also fit within 24 megapixels and 65,535 pixels per side. Check conversion notices for automatic sample-rate or duration changes. **Cancel** stops the current operation, and **Clear** closes the current project.
 
 For PNG metadata and recovery details, see the [Spectrum format specification](https://github.com/HK-SHAO/atools/blob/main/docs/format-spec.md).

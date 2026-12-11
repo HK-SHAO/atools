@@ -6,6 +6,8 @@ minimumReleaseAgeExclude:
 overrides:
   vite: npm:@voidzero-dev/vite-plus-core@8.4.2000
   vitest: 5.1.2
+patchedDependencies:
+  '@wasm-audio-decoders/aac@0.0.1': patches/@wasm-audio-decoders__aac@0.0.1.patch
 allowBuilds:
   esbuild: false
   workerd: false

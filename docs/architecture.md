@@ -1,6 +1,6 @@
 # Architecture
 
-Spectrum is a static PWA. The main thread handles file selection, playback, rendering, and Web Audio decoding for WAV and browser-provided formats. A module Worker decodes MP3, FLAC, Ogg Vorbis, Opus, and AMR incrementally. It also handles resampling, STFT, image conversion, reconstruction, and verification. The Worker alone loads the MoonBit Wasm kernel.
+Spectrum is a static PWA. The main thread handles file selection, playback, rendering, and Web Audio decoding for WAV and browser-provided formats. A module Worker decodes MP3, FLAC, Ogg Vorbis, Opus, and AMR incrementally. It reads the primary audio track of MP4, MOV, WebM, and Matroska by byte range, using WebCodecs and software decoders for AAC and ALAC. It also handles resampling, STFT, image conversion, reconstruction, and verification. The Worker alone loads the MoonBit Wasm kernel.
 
 ```text
 Audio / image → React and Web Audio → Pipeline Worker → MoonBit Wasm

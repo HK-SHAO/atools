@@ -60,7 +60,7 @@ export function licenses(): { app: Plugin; worker: () => Plugin } {
       }
       if (!emit) return;
       const project = new URL("../LICENSE", import.meta.url);
-      const embedded = new URL("../licenses/embedded.md", import.meta.url);
+      const embedded = new URL("../THIRD_PARTY_NOTICES.md", import.meta.url);
       this.emitFile({ type: "asset", fileName: "LICENSE", source: text(project) + "\n" });
       this.emitFile({
         type: "asset",

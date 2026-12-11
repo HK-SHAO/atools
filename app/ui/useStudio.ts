@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import DEMO_URL from "../assets/demo.ogg";
-import { decodeAudioFile, MAX_AUDIO_BYTES, sniffAudio, type Decoded } from "../lib/audio";
+import { decodeAudioFile, isMediaContainer, MAX_AUDIO_BYTES, sniffFileAudio, type Decoded } from "../lib/audio";
 import type { Samples } from "../lib/arrays";
 import { downloadName, sniff } from "../lib/container";
 import { t, type Key } from "../lib/i18n";
@@ -167,8 +167,13 @@ export function useStudio() {
     signal.throwIfAborted();
   }, []);
 
-  const loadAudio = useCallback(async (op: Operation, blob: Blob, name: string) => {
+  const loadAudio = useCallback(async (op: Operation, blob: Blob, name: string, media = false) => {
     const signal = op.controller.signal;
+    if (media) {
+      const decoded = await io.readMedia(blob);
+      if (decoded) return convert(op, { ...decoded, name }, VOICE);
+      if (blob.size > MAX_AUDIO_BYTES) throw new Error(t("errMediaCodec"));
+    }
     if (blob.size > MAX_AUDIO_BYTES) throw new Error(t("errAudioSize"));
     await waitForDecode(signal);
     const pending = (async () => {
@@ -193,9 +198,11 @@ export function useStudio() {
       const signal = op.controller.signal;
       const head = new Uint8Array(await file.slice(0, 36).arrayBuffer());
       signal.throwIfAborted();
-      const image = sniff(head) !== "?" || !sniffAudio(head) &&
+      const audioType = await sniffFileAudio(file, head);
+      signal.throwIfAborted();
+      const image = sniff(head) !== "?" || !audioType &&
         (file.type.startsWith("image/") || IMAGE_EXT.test(file.name));
-      if (!image) return loadAudio(op, file, file.name);
+      if (!image) return loadAudio(op, file, file.name, isMediaContainer(audioType, file.name));
 
       if (file.size > MAX_IMAGE_BYTES) throw new Error(t("errImage"));
       const { spec, mode, guessed } = await io.readImage(file, file.name);

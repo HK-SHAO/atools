@@ -30,6 +30,12 @@ async function run(request: Job): Promise<void> {
       worker.postMessage({ kind: "done", value: decoded }, [decoded.pcm.buffer]);
       return;
     }
+    if (request.kind === "readMedia") {
+      const { readMedia } = await import("../lib/media");
+      const audio = await readMedia(request.file);
+      worker.postMessage({ kind: "done", value: audio }, audio ? [audio.pcm.buffer] : []);
+      return;
+    }
     await startKernel(kernelUrl);
     if (request.kind === "convert") {
       const { pcm, from, to, enc } = request;

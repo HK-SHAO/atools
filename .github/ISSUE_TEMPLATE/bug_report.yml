@@ -1,0 +1,28 @@
+name: Bug report
+description: Report a problem with Spectrum.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Report security issues [privately](https://github.com/HK-SHAO/atools/security/policy). Attach only files and captures you are comfortable sharing publicly.
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Can you reproduce it with the demo? If it depends on a file, include the format and any relevant settings. A small synthetic example helps.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened and what did you expect?
+      description: Include the exact error or a capture if it helps.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include browser and version, operating system, and whether you used the live site or a local build. For layout or input problems, include the screen size and input method.
+    validations:
+      required: true

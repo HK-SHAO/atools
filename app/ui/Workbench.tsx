@@ -171,29 +171,30 @@ export function Workbench({ project, onEnc, restore, stage, hint, onClear }: Pro
       <section className="card preview" aria-labelledby="current-file">
         <div className="project-head">
           <h2 id="current-file" dir="auto">{name}</h2>
-          <button type="button" className="act quiet" onClick={onClear}>{t("clear")}</button>
-        </div>
-
-        <div className="transport">
-          <button
-            type="button"
-            className="act play"
-            onClick={playback.toggle}
-            disabled={duration <= 0 || blocked}
-          >
-            <svg className="ico" viewBox="0 0 24 24" aria-hidden="true">
-              {playback.playing ? (
-                <path d="M9 6v12M15 6v12" />
-              ) : (
-                <path d="M8 5.5 18.5 12 8 18.5Z" fill="currentColor" stroke="none" />
-              )}
-            </svg>
-            {playback.playing ? t("pause") : t("play")}
-          </button>
-          <p className="time">
-            <span ref={playback.timeRef}>0:00</span>
-            <span className="muted"> / {clock(duration)}</span>
-          </p>
+          <div className="project-tools">
+            <div className="transport">
+              <button
+                type="button"
+                className="act play"
+                onClick={playback.toggle}
+                disabled={duration <= 0 || blocked}
+              >
+                <svg className="ico" viewBox="0 0 24 24" aria-hidden="true">
+                  {playback.playing ? (
+                    <path d="M9 6v12M15 6v12" />
+                  ) : (
+                    <path d="M8 5.5 18.5 12 8 18.5Z" fill="currentColor" stroke="none" />
+                  )}
+                </svg>
+                {playback.playing ? t("pause") : t("play")}
+              </button>
+              <p className="time">
+                <span ref={playback.timeRef}>0:00</span>
+                <span className="muted"> / {clock(duration)}</span>
+              </p>
+            </div>
+            <button type="button" className="act quiet" onClick={onClear}>{t("clear")}</button>
+          </div>
         </div>
 
         <Spectrogram

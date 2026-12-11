@@ -11,12 +11,13 @@ const en = {
   cancel: "Cancel",
 
   dropLead: "Turn sound into an image. Or back.",
-  dropPrivacy: "Drop audio or an image here. Files stay on this device.",
+  dropPrivacy: "Open or drop audio, video, or an image. Files stay on this device.",
   pickFile: "Open file",
 
   aboutSummary: "Keep the original PNG for the closest audio reconstruction.",
   credit: "{name} created by",
   source: "Source",
+  licenses: "Licenses",
   close: "Close",
 
   play: "Play",
@@ -79,10 +80,13 @@ const en = {
   errAudio: "Couldn't decode this audio{head}. {help}",
   errAudioAmr: "Couldn't decode this AMR audio. {help}",
   errAudioSize: "Audio files must be at most 64 MiB",
+  errMediaSize: "Media containers must be at most 1 GiB",
+  errNoAudioTrack: "This file has no audio track",
+  errMediaCodec: "This audio track could not be decoded",
   errAudioDuration: "Decoded audio is too large. Trim the file and retry.",
   errAudioFormat: "Invalid WAV format",
   decodeHelp:
-    "Try MP3, WAV, FLAC, Ogg, Opus, or AMR. AAC and ALAC depend on browser support.",
+    "Try M4A, MP3, WAV, FLAC, Ogg, Opus, or AMR.",
   headDetected: " (detected {head})",
   errImage: "Image files must be at most 64 MiB",
   errImageDecode: "The image could not be read. Check the file and try again.",
@@ -117,12 +121,13 @@ const zh: Record<Key, string> = {
   cancel: "取消",
 
   dropLead: "声音与图像，双向转换",
-  dropPrivacy: "可拖入音频或图片。文件只在本机处理。",
+  dropPrivacy: "打开或拖入音频、视频或图片。文件只在本机处理。",
   pickFile: "打开文件",
 
   aboutSummary: "保留 PNG 原图，可以更准确地还原声音。",
   credit: "{name} 作者",
   source: "源代码",
+  licenses: "第三方许可",
   close: "关闭",
 
   play: "播放",
@@ -185,9 +190,12 @@ const zh: Record<Key, string> = {
   errAudio: "解不出这段音频{head}。{help}",
   errAudioAmr: "解不出这段 AMR 音频。{help}",
   errAudioSize: "音频文件不能超过 64 MiB",
+  errMediaSize: "音视频容器文件不能超过 1 GiB",
+  errNoAudioTrack: "这个文件没有音轨",
+  errMediaCodec: "无法解码这个音轨",
   errAudioDuration: "解码后的音频过大。请裁剪文件后重试。",
   errAudioFormat: "WAV 格式无效",
-  decodeHelp: "可尝试 MP3、WAV、FLAC、Ogg、Opus 或 AMR。AAC 和 ALAC 取决于浏览器支持。",
+  decodeHelp: "可尝试 M4A、MP3、WAV、FLAC、Ogg、Opus 或 AMR。",
   headDetected: "（识别为 {head}）",
   errImage: "图片文件不能超过 64 MiB",
   errImageDecode: "无法读取图片，请检查文件后重试。",

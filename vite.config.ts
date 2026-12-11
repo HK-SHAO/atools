@@ -38,6 +38,7 @@ export default defineConfig({
     emptyOutDir: true,
     assetsInlineLimit: 0,
   },
+  optimizeDeps: { entries: ["index.html", "ui/pipeline.worker.ts"] },
   worker: { format: "es", plugins: () => [notices.worker()] },
   server: { watch: { ignored: ["**/moon/_build/**", "**/moon/.mooncakes/**"] } },
   test: { include: ["**/*.test.ts"] },

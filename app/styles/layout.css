@@ -3,6 +3,7 @@
 }
 
 .shell {
+  container: shell / inline-size;
   width: min(100%, 84rem);
   margin-inline: auto;
   padding:
@@ -14,7 +15,7 @@
 
 .head,
 .toolbar,
-.project-head,
+.project-tools,
 .transport,
 .actions {
   display: flex;
@@ -36,6 +37,29 @@
   line-height: 1.15;
 }
 
+.toolbar {
+  flex: 1 1 max-content;
+  min-inline-size: 0;
+  justify-content: flex-end;
+}
+
+@container shell (inline-size < 25rem) {
+  .toolbar {
+    flex-basis: 100%;
+    justify-content: start;
+  }
+
+  .toolbar > .primary {
+    margin-inline-start: auto;
+  }
+}
+
+@container shell (inline-size < 15rem) {
+  .toolbar { gap: 8px; }
+  .toolbar > .act { min-height: 44px; }
+  .toolbar > .quiet { padding-inline: 4px; }
+}
+
 main {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -46,8 +70,7 @@ main > .notice {
   margin-block-end: var(--space-4);
 }
 
-.welcome,
-main:has(.welcome) + .site-foot {
+main:has(.welcome) {
   width: min(100%, 46rem);
   margin-inline: auto;
 }
@@ -56,7 +79,7 @@ main:has(.welcome) + .site-foot {
   min-height: clamp(13rem, 34svh, 20rem);
   align-content: center;
   justify-items: start;
-  padding: clamp(var(--space-6), 5vw, 3.25rem);
+  padding: clamp(min(var(--space-6), 7cqi), 5vw, 3.25rem);
   border-style: dashed;
 }
 
@@ -74,25 +97,11 @@ main:has(.welcome) + .site-foot {
 }
 
 .welcome p {
-  max-width: 46ch;
+  max-width: 52ch;
   color: var(--muted);
+  text-wrap: pretty;
 }
-
 .app[data-dragging] :is(.welcome, .preview) {
   outline: 2px solid var(--focus);
   outline-offset: 3px;
-}
-
-.site-foot {
-  display: flex;
-  justify-content: end;
-  color: var(--accent);
-}
-
-:is(.about, .site-foot) a {
-  display: inline-flex;
-  align-items: center;
-  min-height: var(--control-size);
-  color: inherit;
-  text-underline-offset: 0.2em;
 }

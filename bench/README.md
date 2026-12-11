@@ -8,7 +8,7 @@ pnpm exec playwright install --only-shell chromium firefox webkit
 pnpm test:browser
 ```
 
-On Linux, add `--with-deps` to the Playwright install command if browser system libraries are missing.
+On Linux, add `--with-deps` to the Playwright install command if browser system libraries are missing. Playback tests need an audio output. The [CI workflow](../.github/workflows/ci.yml) sets up a PulseAudio null sink on headless Ubuntu and retains browser traces on failure.
 
 | Check | Coverage |
 | --- | --- |

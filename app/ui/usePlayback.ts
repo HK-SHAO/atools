@@ -4,6 +4,8 @@ import { LANG, t } from "../lib/i18n";
 import { SR_MAX, SR_MIN } from "../lib/params";
 import type { Meta, Spectrum } from "../lib/spectrum";
 
+const AUDIO_RESUME_TIMEOUT = 5_000;
+
 const shortTime = new Intl.NumberFormat(LANG, {
   style: "unit", unit: "second", unitDisplay: "narrow",
   minimumFractionDigits: 2, maximumFractionDigits: 2,
@@ -217,7 +219,16 @@ export function usePlayback(
       session.finishStart = () => resolve(null);
     });
     try {
-      const running = session.context.resume().then(() => true, () => false);
+      const resume = session.context.resume().then(() => true, () => false);
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      const expired = new Promise<false>(resolve => {
+        timeout = setTimeout(() => resolve(false), AUDIO_RESUME_TIMEOUT);
+      });
+      const running = Promise.race([resume, expired, cancelled]).then(resumed => {
+        clearTimeout(timeout);
+        if (resumed === false && active.current === session) fail();
+        return resumed;
+      });
       const pcm = audio ?? await Promise.race([prepare(), cancelled]);
       if (active.current !== session) return;
       if (!pcm?.length) {
@@ -225,12 +236,8 @@ export function usePlayback(
         setPlaying(null);
         return;
       }
-      const resumed = await Promise.race([running, cancelled]);
-      if (active.current !== session) return;
-      if (!resumed) {
-        fail();
-        return;
-      }
+      const resumed = await running;
+      if (active.current !== session || !resumed) return;
 
       if (buffer.current?.pcm !== pcm) {
         const rate = Math.min(SR_MAX, Math.max(SR_MIN, meta.sr));

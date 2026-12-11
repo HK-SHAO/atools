@@ -72,7 +72,9 @@ test("verifies Compact and Exact output and rebuilds phase", async ({ page, site
       terminate.call(this);
     };
   });
-  await openDemo(page, site.url);
+  await page.goto(site.url);
+  await picker(page).setInputFiles(fixture("tone.wav"));
+  await expect(timeline(page)).toBeVisible();
   const facts = page.locator(".facts");
   const quality = page.locator("details.quality > summary");
   const verify = button(page, L.verify);
@@ -212,18 +214,22 @@ test("advanced settings animate in both directions and exclude closed controls f
       } while (performance.now() < end);
       return values;
     };
+    const settledHeight = async () => {
+      height();
+      await Promise.all(el.getAnimations({ subtree: true }).map(animation => animation.finished));
+      return height();
+    };
 
     const closed = height();
     el.open = true;
     const opening = await sample(440);
-    const open = height();
+    const open = await settledHeight();
     el.open = false;
     const closing = await sample(150);
     const beforeReverse = height();
     el.open = true;
     const afterReverse = height();
-    await sample(430);
-    return { closed, opening, open, closing, beforeReverse, afterReverse, reopened: height() };
+    return { closed, opening, open, closing, beforeReverse, afterReverse, reopened: await settledHeight() };
   });
   const midway = (height: number) => height > geometry.closed + 10 && height < geometry.open - 10;
   expect(geometry.opening.some(midway)).toBe(true);
@@ -457,19 +463,81 @@ test("loads AMR through the Wasm decoder under the deployment policy", async ({ 
   await expect(page.getByRole("button", { name: L.saveImage })).toBeEnabled();
 });
 
-for (const name of ["tone.aac", "aac-lc.m4a", "he-aac.m4a", "alac.m4a"]) {
-  test(`loads ${name} when the browser provides its decoder`, async ({ page, site }) => {
+test("offers audio and video container extensions in the file picker", async ({ page, site }) => {
+  await page.goto(site.url);
+  const accepted = (await picker(page).getAttribute("accept"))?.split(",");
+  expect(accepted).toEqual(expect.arrayContaining(["audio/*", ".m4a", ".m4b", ".m4v", ".mp4", ".mov", ".webm", ".mkv"]));
+});
+
+for (const [name, rate, exactSamples] of [
+  ["tone.aac"], ["aac-lc.m4a", 44100, 66150], ["he-aac.m4a", 44100, 66150], ["alac.m4a", 44100, 66150],
+  ["tone-av.mp4", 44100, 44100], ["tone-av.mov", 44100, 44100], ["tone-av.webm", 48000], ["tone-av.mkv", 44100],
+] as const) {
+  test(`imports and exports the audio in ${name}`, async ({ page, site }) => {
     await page.goto(site.url);
-    const file = fixture(name);
-    const native = await page.evaluate(async bytes => {
-      const context = new OfflineAudioContext(1, 1, 44100);
-      return context.decodeAudioData(Uint8Array.from(bytes).buffer).then(audio => audio.length > 0, () => false);
-    }, Array.from(await readFile(file)));
-    test.skip(!native, "Native Web Audio decoder unavailable on this host");
-    await picker(page).setInputFiles(file);
+    await picker(page).setInputFiles({ name, mimeType: "application/octet-stream", buffer: await readFile(fixture(name)) });
     await expect(timeline(page)).toBeVisible();
+    await expect(button(page, L.saveImage)).toBeEnabled();
+    const wav = await download(page, L.saveAudio);
+    expect(wav.name).toBe(name.replace(/\.[^.]+$/, ".wav"));
+    expect(wav.bytes.toString("ascii", 8, 12)).toBe("WAVE");
+    const sr = wav.bytes.readUInt32LE(24);
+    const samples = wav.bytes.readUInt32LE(40) / 3;
+    if (rate) expect(sr).toBe(rate);
+    if (exactSamples) expect(samples).toBe(exactSamples);
+    expect(samples / sr).toBeGreaterThan(0.8);
+    expect(samples / sr).toBeLessThan(2);
+    let peak = 0;
+    for (let i = 0; i < samples; i++) peak = Math.max(peak, Math.abs(wav.bytes.readIntLE(44 + 3 * i, 3)));
+    expect(peak).toBeGreaterThan(0x10000);
   });
 }
+
+test.describe("with browser audio decoding unavailable", () => {
+  test.use({ serviceWorkers: "block" });
+
+  test("imports ADTS, M4A and MP4 AAC via the software decoder", async ({ context, page, site }) => {
+    let intercepted = false;
+    await context.route(/\/assets\/pipeline\.worker-[^/]+\.js$/, async route => {
+      const response = await route.fetch();
+      const body = `globalThis.AudioDecoder = undefined;\n${await response.text()}`;
+      await route.fulfill({ response, body });
+      intercepted = true;
+    });
+    await page.addInitScript(() => { Reflect.set(window, "OfflineAudioContext", undefined); });
+    await page.goto(site.url);
+    const tag = Buffer.alloc(138);
+    tag.write("ID3");
+    tag[3] = 4;
+    tag[8] = 1;
+    const tagged = {
+      name: "tagged.aac", mimeType: "application/octet-stream",
+      buffer: Buffer.concat([tag, await readFile(fixture("tone.aac"))]),
+    };
+    for (const [name, samples, input] of [
+      ["tone.aac", 53248, fixture("tone.aac")], [tagged.name, 53248, tagged],
+      ["aac-lc.m4a", 66150, fixture("aac-lc.m4a")], ["he-aac.m4a", 66150, fixture("he-aac.m4a")],
+      ["tone-av.mp4", 44100, fixture("tone-av.mp4")],
+    ] as const) {
+      await picker(page).setInputFiles(input);
+      await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+      const wav = await download(page, L.saveAudio);
+      expect(wav.bytes.readUInt32LE(24)).toBe(44100);
+      expect(wav.bytes.readUInt32LE(40) / 3).toBe(samples);
+    }
+    expect(intercepted).toBe(true);
+  });
+});
+
+test("explains a video with no audio track and keeps the current project", async ({ page, site }) => {
+  await openDemo(page, site.url);
+  const project = page.locator("#current-file");
+  const original = await project.textContent();
+  await picker(page).setInputFiles(fixture("video-only.mp4"));
+  await expect(page.getByRole("alert")).toHaveText(L.errNoAudioTrack);
+  await expect(project).toHaveText(original!);
+  await expect(button(page, L.saveImage)).toBeEnabled();
+});
 
 test("ignores a late demo fetch after cancellation and file replacement", async ({ page, site }) => {
   await page.addInitScript(() => {
@@ -605,7 +673,7 @@ test("plays image audio below Web Audio's guaranteed buffer sample rates at its 
   });
   const offset: number = await page.evaluate(() => Reflect.get(window, "importedAudio").offset);
   expect(offset).toBeCloseTo(0.128, 3);
-  await expect(button(page, L.pause)).toBeVisible();
+  await expect(button(page, L.play)).toBeVisible();
   await expect(page.getByRole("alert")).toBeHidden();
 });
 

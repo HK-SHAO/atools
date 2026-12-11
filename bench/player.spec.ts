@@ -294,3 +294,21 @@ test("drops a pending play on clear and disconnects the next track at its natura
   await expect.poll(() => stats(page)).toMatchObject({ connected: 0, contexts: 0 });
   expect(errors).toEqual([]);
 });
+
+test("releases a stalled audio device and accepts a new playback request", async ({ page, site }) => {
+  await page.clock.install();
+  await page.addInitScript(watchPlayback, true);
+  await openDemo(page, site.url);
+  const play = page.getByRole("button", { name: L.play, exact: true });
+  await play.click();
+  await expect.poll(() => stats(page)).toMatchObject({ waiting: true, contexts: 1, starts: 0 });
+  await page.clock.fastForward(6_000);
+  await expect(page.getByRole("alert")).toHaveText(L.errPlay);
+  await expect.poll(() => stats(page)).toMatchObject({ contexts: 0, connected: 0, starts: 0 });
+
+  await play.click();
+  await expect(page.getByRole("alert")).toBeHidden();
+  await expect.poll(() => stats(page)).toMatchObject({ starts: 1, connected: 1, contexts: 1 });
+  await page.evaluate(() => (Reflect.get(window, "releaseResume") as () => void)());
+  await expect.poll(() => stats(page)).toMatchObject({ waiting: false, starts: 1, peak: 1 });
+});

@@ -32,7 +32,7 @@ for (const mount of ["/", "/tools/spectrum/"]) {
       expect(skillResponse.headers()["content-type"]).toContain("text/markdown");
       expect(await skillResponse.text()).toBe(skillSource);
       expect(await page.locator('link[rel="help"]').evaluate((link: HTMLLinkElement) => link.href)).toBe(skillURL);
-      await expect(page.getByRole("link", { name: L.agentSkill, exact: true })).toBeVisible();
+      await expect(page.getByRole("banner").getByRole("link", { name: L.agentSkill, exact: true })).toBeVisible();
 
       const manifest = await page.locator('link[rel="manifest"]').evaluate(async (link: HTMLLinkElement) => {
         const response = await fetch(link.href);

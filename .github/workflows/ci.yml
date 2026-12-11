@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
 
@@ -15,7 +16,7 @@ concurrency:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -28,27 +29,48 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           cache: true
-      - name: Install MoonBit
-        env:
-          MOON_HOME: ${{ runner.temp }}/moon
+      - name: Check release version
+        if: github.ref_type == 'tag'
         run: |
-          moon_version=$(sed 's/+/%2B/g' .moon-version)
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 -o moonbit.tar.gz "https://cli.moonbitlang.com/binaries/$moon_version/moonbit-linux-x86_64.tar.gz"
-          curl -fsSL --retry 3 -o moon-core.tar.gz "https://cli.moonbitlang.com/cores/core-$moon_version.tar.gz"
-          sha256sum -c <<'SUMS'
-          bfc70b6806cc3f4bee8a15ef5ead4b74f152982801168cee663de4cc77d2d4ca  moonbit.tar.gz
-          34512ac4ba2847b4c372424dd068baf82a862a7c103bedac259f5b977cff8b64  moon-core.tar.gz
-          SUMS
-          mkdir -p "$MOON_HOME"
-          tar -xzf moonbit.tar.gz -C "$MOON_HOME"
-          tar -xzf moon-core.tar.gz -C "$MOON_HOME/lib"
-          chmod +x "$MOON_HOME"/bin/* "$MOON_HOME/bin/internal/tcc"
-          PATH="$MOON_HOME/bin:$PATH" moon -C "$MOON_HOME/lib/core" bundle --warn-list -a --all
-          echo "MOON_HOME=$MOON_HOME" >> "$GITHUB_ENV"
-          echo "$MOON_HOME/bin" >> "$GITHUB_PATH"
+          test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
+          echo "VITE_SOURCE_URL=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - name: Install MoonBit
+        run: bash scripts/install-moon.sh
       - run: pnpm install --frozen-lockfile
       - run: pnpm audit --audit-level high
       - run: pnpm check
       - run: pnpm exec playwright install --with-deps --only-shell chromium firefox webkit
+      - name: Start browser audio output
+        run: |
+          sudo apt-get install -y --no-install-recommends pulseaudio
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=atools_ci
+          pactl set-default-sink atools_ci
+          test "$(pactl get-default-sink)" = atools_ci
       - run: pnpm test:browser
+      - name: Package static release
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          mkdir -p out/release
+          archive="spectrum-${GITHUB_REF_NAME}.tar.gz"
+          tar --sort=name --mtime="@$(git show -s --format=%ct HEAD)" \
+            --owner=0 --group=0 --numeric-owner -C dist -cf - . |
+            gzip -n > "out/release/$archive"
+          (cd out/release && sha256sum "$archive" > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref_type == 'tag'
+        with:
+          name: spectrum-${{ github.ref_name }}
+          path: out/release/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: browser-failures
+          path: |
+            node_modules/.cache/playwright-results/**/trace.zip
+            node_modules/.cache/playwright-results/**/error-context.md
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7

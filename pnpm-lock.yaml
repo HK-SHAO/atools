@@ -185,6 +185,9 @@ overrides:
   vite: npm:@voidzero-dev/vite-plus-core@8.4.2000
   vitest: 5.1.2
 
+patchedDependencies:
+  '@wasm-audio-decoders/aac@0.0.1': e2a4d8f22208312c2164ea7686ef49f30483a685c26fc9599068641ab58f3aef
+
 importers:
 
   .:
@@ -207,9 +210,18 @@ importers:
       '@audio/decode-wav':
         specifier: ^2.0.1
         version: 2.0.1
+      '@mgz-dev/alac':
+        specifier: 0.1.1
+        version: 0.1.1
+      '@wasm-audio-decoders/aac':
+        specifier: 0.0.1
+        version: 0.0.1(patch_hash=e2a4d8f22208312c2164ea7686ef49f30483a685c26fc9599068641ab58f3aef)
       image-dimensions:
         specifier: 2.6.0
         version: 2.6.0
+      mediabunny:
+        specifier: 1.66.6
+        version: 1.66.6
       react:
         specifier: ^19.3.1
         version: 19.3.1
@@ -682,6 +694,9 @@ packages:
   '@jridgewell/trace-mapping@0.3.9':
     resolution: {integrity: sha512-3Belt6tdc8bPgAtbcmdtNJlirVoTmEb5e2gC94PnkwEW9jI6CAHUeoG85tjWP5WquqfavoMtMwiG4P926ZKKuQ==}
 
+  '@mgz-dev/alac@0.1.1':
+    resolution: {integrity: sha512-PUU4BL0xiMCnPMbjbYB0f6ks5wcoPE6WjqLqY6I6qrYhJOdZteB0ZWVLFLhefvqpChDVqtKTyeqEPPTgvKuS5g==}
+
   '@oxc-project/runtime@0.162.0':
     resolution: {integrity: sha512-o6+hnD1eCYuFzUm3I6gOKMgeodCgG3AbUm0I4DeK9XPZIlmKygDnw9M/1FBBKFoNmPrphUSxfcsSV6vg6XqcVw==}
     engines: {node: ^20.19.0 || >=22.12.0}
@@ -1035,6 +1050,12 @@ packages:
   '@types/deep-eql@4.0.2':
     resolution: {integrity: sha512-c9h9dVVMigMPc4bwTvC5dxqtqJZwQPePsWjPlpSOnojbor6pGqdk541lfA7AqFQr5pB1BRdq0juY9db81BwyFw==}
 
+  '@types/dom-mediacapture-transform@0.1.12':
+    resolution: {integrity: sha512-d7/QsLRwF864A5mgIM/YrfiglHoYn7zgCcAoJgW404r+2DwnNr7EBbLnCWpmOMgH8y0te73L1AV6H1bmauaWFw==}
+
+  '@types/dom-webcodecs@0.1.13':
+    resolution: {integrity: sha512-O5hkiFIcjjszPIYyUSyvScyvrBoV3NOEEZx/pMlsu44TKzWNkLVBBxnxJz42in5n3QIolYOcBYFCPZZ0h8SkwQ==}
+
   '@types/estree@1.0.11':
     resolution: {integrity: sha512-YBdNe5JcjYR0sPhJW1QIeRCmI11YhYvaRuGCs9+WCeTTb+Yhb2BE2XMe5/wAqF10FK5g3+q1PDhQABfT7aX0gg==}
 
@@ -1356,6 +1377,9 @@ packages:
     cpu: [x64]
     os: [win32]
 
+  '@wasm-audio-decoders/aac@0.0.1':
+    resolution: {integrity: sha512-tSIdJiLQqKJpd4PecDpreFT4WwmfZoJERHutLUH20GH56XRq0nFdggS3uJZ0aTAwcZDA0M66JAYZy52oPMT4aw==}
+
   '@wasm-audio-decoders/common@9.0.7':
     resolution: {integrity: sha512-WRaUuWSKV7pkttBygml/a6dIEpatq2nnZGFIoPTc5yPLkxL6Wk4YaslPM98OPQvWacvNZ+Py9xROGDtrFBDzag==}
 
@@ -1674,6 +1698,9 @@ packages:
   math-intrinsics@1.1.0:
     resolution: {integrity: sha512-/IXtbwEk5HTPyEwyKX6hGkYXxM9nbj64B+ilVJnC/R6B0pH5G4V3b0pVbL7DBj4tkhBAppbQUlf6F6Xl9LHu1g==}
     engines: {node: '>= 0.4'}
+
+  mediabunny@1.66.6:
+    resolution: {integrity: sha512-qn9hkmQYkfMs1EBPUlEYIHmmsZXa19965LIybkpH1ZnGgyXUv3JTSUWuAttJGH6ccztSULJYw9YWkag8pLnmMw==}
 
   mime-db@1.52.0:
     resolution: {integrity: sha512-sPU4uV7dYlvtWJxwwxHD0PuihVNiE7TyAbQ5SWxDCB9mUYvOgroQOwYQQOKPJ8CIbE+1ETVlOoK1UC2nU3gYvg==}
@@ -2286,6 +2313,8 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.3
       '@jridgewell/sourcemap-codec': 1.6.0
 
+  '@mgz-dev/alac@0.1.1': {}
+
   '@oxc-project/runtime@0.162.0': {}
 
   '@oxc-project/types@0.162.0': {}
@@ -2477,6 +2506,12 @@ snapshots:
       assertion-error: 2.0.1
 
   '@types/deep-eql@4.0.2': {}
+
+  '@types/dom-mediacapture-transform@0.1.12':
+    dependencies:
+      '@types/dom-webcodecs': 0.1.13
+
+  '@types/dom-webcodecs@0.1.13': {}
 
   '@types/estree@1.0.11': {}
 
@@ -2692,6 +2727,11 @@ snapshots:
 
   '@voidzero-dev/vite-plus-win32-x64-msvc@1.10.0':
     optional: true
+
+  '@wasm-audio-decoders/aac@0.0.1(patch_hash=e2a4d8f22208312c2164ea7686ef49f30483a685c26fc9599068641ab58f3aef)':
+    dependencies:
+      '@wasm-audio-decoders/common': 9.0.7
+      codec-parser: 2.5.0
 
   '@wasm-audio-decoders/common@9.0.7':
     dependencies:
@@ -2977,6 +3017,11 @@ snapshots:
       '@jridgewell/sourcemap-codec': 1.6.0
 
   math-intrinsics@1.1.0: {}
+
+  mediabunny@1.66.6:
+    dependencies:
+      '@types/dom-mediacapture-transform': 0.1.12
+      '@types/dom-webcodecs': 0.1.13
 
   mime-db@1.52.0: {}
 

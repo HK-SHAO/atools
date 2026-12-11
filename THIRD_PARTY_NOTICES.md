@@ -1,9 +1,23 @@
-# Embedded WebAssembly sources
+# Third-party notices
+
+The application is licensed under [GPL-3.0-only](LICENSE). The production build includes `LICENSE` and `THIRD_PARTY_LICENSES.md` with the notices from bundled packages and the WebAssembly sources below.
+
+## Media
+
+- The built-in demo is original synthesized audio. Regenerate it from the project source with `node scripts/generate-demo.ts` and FFmpeg with libopus. The checked-in audio was encoded with FFmpeg 9.0.2.
+- `fixtures/speech-nb.amr` is the unmodified [`js/yuan.amr`](https://github.com/yxl/opencore-amr-js/blob/dcf3d2b5f384a1d9ded2a54e4c137a81747b222b/js/yuan.amr) sample from `yxl/opencore-amr-js`, distributed under [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0). A copy of the license is in `licenses/Apache-2.0.txt` in the source tree.
+- The remaining audio and video fixtures are generated test signals. The M4A variants were encoded with Apple AudioToolbox to cover AAC-LC, HE-AAC, and ALAC. The video fixtures exercise MP4, MOV, WebM, and Matroska, including an MP4 with no audio track.
+
+## Embedded WebAssembly sources
 
 The package notices in the build are supplemented here with sources and terms for linked WebAssembly code.
 
+The [wasm-audio-decoders wrapper project](https://github.com/eshaz/wasm-audio-decoders/blob/826e2d079e744697a2cfcde406db7ffd894447af/README.md#license) declares its own code MIT-licensed. The embedded decoders retain their own terms below.
+
 | Codec | Build source |
 | --- | --- |
+| AAC | [Wrapper and build](https://github.com/eshaz/wasm-audio-decoders/tree/826e2d079e744697a2cfcde406db7ffd894447af), [FAAD2 2.11.4](https://github.com/knik0/faad2/tree/e8e76f0a44db45aed773a3f62fe35a63c867a738) |
+| ALAC | [Rust decoder and Wasm build](https://github.com/marcogomez/alac/tree/7ad4e9b107a2175ffaaef1a4827988c1a9da906a) |
 | AMR | [Wrapper and build](https://github.com/audiojs/decode/tree/6dbdbc0c63037395ce6574a318121a0f4682279a/packages/decode-amr), [OpenCORE AMR source](https://sourceforge.net/p/opencore-amr/code/ci/7dba8c32238418ce0b316a852b2224df586ca896/tree/) |
 | Opus | [Wrapper and build](https://github.com/audiojs/decode/tree/1c88e2371bc5ef978c5c25b15c27aacbcea6b04a/packages/decode-opus), [libopus source](https://github.com/xiph/opus/tree/22244de5a79bd1d6d623c32e72bf1954b56235be) |
 | FLAC | [Wasm wrapper and build](https://github.com/eshaz/wasm-audio-decoders/tree/8f41ee11e769951eeefe56e56ed5080994d3b02d) |
@@ -12,6 +26,8 @@ The package notices in the build are supplemented here with sources and terms fo
 | WAV | [Wrapper and PCM source](https://github.com/audiojs/decode/tree/99d2492371e0edacc25f42bb670c4d58b43d032b/packages/decode-wav) |
 
 OpenCORE AMR uses the Apache License 2.0, included under `@audio/decode-amr` in the generated notice. The libopus license is included under `@audio/decode-opus`.
+
+FAAD2 uses GPL-2.0-or-later and is distributed here under GPL-3.0. Code from FAAD2 is copyright (c) Nero AG, www.nero.com.
 
 ## libFLAC
 

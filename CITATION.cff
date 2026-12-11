@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+message: If you cite Spectrum, please use this metadata and cite the revision you used.
+title: Spectrum
+type: software
+authors:
+  - name: HK-SHAO
+repository-code: https://github.com/HK-SHAO/atools
+url: https://atools.shao.fun
+license: GPL-3.0-only
+keywords:
+  - audio
+  - spectrogram
+  - phase reconstruction
+  - WebAssembly

@@ -9,6 +9,33 @@ export interface Decoded {
 }
 
 export const MAX_AUDIO_BYTES = 64 * 1024 * 1024;
+export const MAX_MEDIA_BYTES = 1024 * 1024 * 1024;
+
+export function isMediaContainer(head: string, name: string): boolean {
+  return head === "M4A/MP4" || head === "3GP" || head === "WebM/MKV" || head === "AAC/ADTS" ||
+    (!head && /\.(m4a|m4b|mp4|m4v|mov|3gp|webm|mkv)$/i.test(name));
+}
+
+function id3PayloadOffset(bytes: Uint8Array): number | null {
+  if (bytes.length < 10 || bytes[0] !== 0x49 || bytes[1] !== 0x44 || bytes[2] !== 0x33) return null;
+  const [a, b, c, d] = [bytes[6]!, bytes[7]!, bytes[8]!, bytes[9]!];
+  if ((a | b | c | d) & 0x80) return null;
+  const length = (a << 21) | (b << 14) | (c << 7) | d;
+  const footer = bytes[3] === 4 && (bytes[5]! & 0x10) ? 10 : 0;
+  return 10 + length + footer;
+}
+
+const adtsAt = (bytes: Uint8Array, at: number): boolean =>
+  bytes[at] === 0xff && (bytes[at + 1]! & 0xf6) === 0xf0;
+
+export async function sniffFileAudio(file: Blob, head: Uint8Array): Promise<string> {
+  const offset = id3PayloadOffset(head);
+  if (offset !== null && offset + 2 > head.length && offset + 2 <= file.size) {
+    const sync = new Uint8Array(await file.slice(offset, offset + 2).arrayBuffer());
+    if (adtsAt(sync, 0)) return "AAC/ADTS";
+  }
+  return sniffAudio(head);
+}
 
 export function sniffAudio(b: Uint8Array): string {
   const ascii = (at: number, len: number): string =>
@@ -29,12 +56,8 @@ export function sniffAudio(b: Uint8Array): string {
   if (ascii(0, 4) === "fLaC") return "FLAC";
   if (ascii(0, 4) === "RIFF" && ascii(8, 4) === "WAVE") return "WAV";
   if (ascii(0, 3) === "ID3") {
-    if (b.length >= 10 && !((b[6]! | b[7]! | b[8]! | b[9]!) & 0x80)) {
-      const size = (b[6]! << 21) | (b[7]! << 14) | (b[8]! << 7) | b[9]!;
-      const audio = 10 + size + (b[3] === 4 && (b[5]! & 0x10) ? 10 : 0);
-      if (b[audio] === 0xff && (b[audio + 1]! & 0xf6) === 0xf0) return "AAC/ADTS";
-    }
-    return "MP3";
+    const offset = id3PayloadOffset(b);
+    return offset !== null && adtsAt(b, offset) ? "AAC/ADTS" : "MP3";
   }
   if (b[0] === 0xff && (b[1]! & 0xe0) === 0xe0)
     return (b[1]! & 0x06) === 0 ? "AAC/ADTS" : "MP3";

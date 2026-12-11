@@ -6,10 +6,11 @@ import { fileURLToPath } from "node:url";
 
 export const moonDir = fileURLToPath(new URL("../moon", import.meta.url));
 const artifact = join(moonDir, "_build/wasm/release/build/dsp.wasm");
+const version = readFileSync(new URL("../.moon-version", import.meta.url), "utf8").trim();
+const projectHome = join(fileURLToPath(new URL("../.cache/moon", import.meta.url)), version);
 
 function runMoon(args: string[]): void {
   const exe = process.platform === "win32" ? "moon.exe" : "moon";
-  const projectHome = fileURLToPath(new URL("../.cache/moon", import.meta.url));
   const installed = join(homedir(), ".moon", "bin", exe);
   const moonHome = process.env.MOON_HOME ??
     (!process.env.MOON && existsSync(join(projectHome, "bin", exe)) ? projectHome : undefined);

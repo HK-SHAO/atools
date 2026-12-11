@@ -6,7 +6,7 @@ preferred_target = "wasm"
 
 description = "Numeric kernel of atools: FFT, STFT codec and phase reconstruction, compiled to WASM for direct browser use"
 
-license = "GPL-3.0"
+license = "GPL-3.0-only"
 
 repository = "https://github.com/HK-SHAO/atools"
 

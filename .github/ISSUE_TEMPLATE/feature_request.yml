@@ -1,0 +1,16 @@
+name: Feature request
+description: Suggest an improvement to Spectrum.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to do?
+      description: Describe the problem or workflow you want to improve.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Proposed change
+      description: If you have a suggestion, share it along with any examples or constraints.

@@ -31,6 +31,8 @@
   background: var(--surface);
   color: var(--ink);
   font-weight: 580;
+  text-decoration: none;
+  overflow-wrap: anywhere;
   cursor: pointer;
   transition:
     background-color var(--motion-control) ease-out,
@@ -98,6 +100,7 @@
   min-height: var(--control-size);
   list-style: none;
   font-weight: 600;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 

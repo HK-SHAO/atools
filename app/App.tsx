@@ -19,6 +19,9 @@ export function App() {
         <header className="head">
           <h1 className="brand">{t("brand")}</h1>
           <div className="toolbar">
+            <a className="act quiet" href={`${import.meta.env.BASE_URL}skills/spectrum/SKILL.md`} target="_blank" rel="noopener">
+              {t("agentSkill")}
+            </a>
             <About />
             <button type="button" className="act primary" ref={openButton} onClick={() => picker.current?.click()}>
               {t("pickFile")}
@@ -26,7 +29,7 @@ export function App() {
             <input
               ref={picker}
               type="file"
-              accept="audio/*,image/png,image/jpeg,image/webp,.amr,.ogg,.opus,.flac,.aac,.jpe"
+              accept="audio/*,video/mp4,video/quicktime,video/webm,video/x-matroska,image/png,image/jpeg,image/webp,.amr,.ogg,.opus,.flac,.aac,.m4a,.m4b,.m4v,.mp4,.mov,.webm,.mkv,.jpe"
               hidden
               onChange={event => {
                 const file = event.currentTarget.files?.[0];
@@ -68,12 +71,6 @@ export function App() {
             </section>
           )}
         </main>
-
-        <footer className="site-foot">
-          <a href={`${import.meta.env.BASE_URL}skills/spectrum/SKILL.md`} target="_blank" rel="noopener">
-            {t("agentSkill")}
-          </a>
-        </footer>
       </div>
     </div>
   );
