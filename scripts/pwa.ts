@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, rm } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import { build, type Plugin } from "vite";
 
@@ -15,10 +15,13 @@ export function pwa(): Plugin {
       outDir = resolve(config.root, config.build.outDir);
     },
     async writeBundle() {
-      const names = (await readdir(outDir, { recursive: true, withFileTypes: true }))
-        .filter(entry => entry.isFile())
+      const entries = (await readdir(outDir, { recursive: true, withFileTypes: true })).filter(entry => entry.isFile());
+      await Promise.all(entries.filter(entry => entry.name === ".DS_Store")
+        .map(entry => rm(join(entry.parentPath, entry.name), { force: true })));
+      const names = entries
+        .filter(entry => entry.name !== ".DS_Store")
         .map(entry => relative(outDir, join(entry.parentPath, entry.name)).split(sep).join("/"))
-        .filter(file => file !== "sw.js")
+        .filter(file => file !== "sw.js" && file !== ".assetsignore")
         .sort();
       const files = await Promise.all(names.map(async file => {
         const hash = createHash("sha256").update(await readFile(join(outDir, file))).digest("base64");

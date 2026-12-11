@@ -2,7 +2,7 @@
 
 Spectrum writes indexed PNG for Compact and 16-bit truecolor PNG for Preserve phase. Both are standard [PNG](https://www.w3.org/TR/png-3/) images.
 
-For prompts, a phase-preserving reference PNG, and an offline magnitude renderer, see the [Spectrum Image skill](../app/public/skills/spectrum-image/SKILL.md). Regenerate the reference from the built-in music-box demo with `node scripts/render-skill-example.ts`.
+For prompts, data-only and phase-preserving reference PNGs, and an offline magnitude renderer, see the [Spectrum Image skill](../app/public/skills/spectrum-image/SKILL.md). Regenerate the references from the built-in music-box demo with `node scripts/render-skill-example.ts`.
 
 ## Geometry
 
