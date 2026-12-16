@@ -45,7 +45,7 @@
     "@mgz-dev/alac": "0.1.1",
     "@wasm-audio-decoders/aac": "0.0.1",
     "image-dimensions": "2.6.0",
-    "mediabunny": "1.66.6",
+    "mediabunny": "1.66.7",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
